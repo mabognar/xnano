@@ -1,11 +1,11 @@
 [package]
 name = "xnano"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 license = "MIT"
-keywords = ["text", "editor", "terminal", "tui", "syntax"]
+keywords = ["text", "editor", "terminal", "syntax"]
 categories = ["text-editors"]
-description = "Terminal text editor, easy-to-use, modern features. Tested with macOS, Linux, Windows, BSD."
+description = "Terminal text editor, fast, easy-to-use, modern features. Tested with macOS, Linux, BSD."
 readme = true
 documentation = "https://docs.rs/xnano"
 repository = "https://github.com/mabognar/xnano"
@@ -15,11 +15,11 @@ crossterm = "0.29.0"
 ropey = "1.6.1"
 syntect = "5.3.0"
 include_dir = "0.7.4"
-ureq = { version = "2.9.1", features = ["json"] }
-serde_json = "1.0"
-webbrowser = "0.8"
-regex = "1.10"
-arboard = "3.4"
+ureq = { version = "3.5.2", features = ["json"] }
+serde_json = "1.0.154"
+webbrowser = "1.2.8"
+regex = "1.13.2"
+arboard = "3.7.0"
 
 [package.metadata.deb]
 maintainer = "Matt Bognar <mattbognar@gmail.com>"
@@ -27,7 +27,7 @@ copyright = "2024, Matthew Bognar"
 license-file = ["LICENSE", "4"]
 depends = "$auto"
 extended-description = """
-Terminal text editor - efficient, easy-to-use, modern features.
+Terminal text editor - fast, easy-to-use, modern features.
 """
 section = "text editor"
 priority = "optional"

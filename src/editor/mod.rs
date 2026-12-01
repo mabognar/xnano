@@ -27,9 +27,12 @@ use ropey::Rope;
 use syntect::highlighting::{Style, ThemeSet};
 use syntect::parsing::SyntaxSet;
 use crossterm::{
-    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyModifiers,
-            MouseButton, MouseEventKind}, execute,
-    terminal
+    event::{
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
+        EnableMouseCapture, Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
+    },
+    execute,
+    terminal,
 };
 use std::collections::BTreeSet;
 use std::sync::mpsc::{self, Receiver};
@@ -205,12 +208,14 @@ impl Editor {
         let (update_tx, update_rx) = mpsc::channel();
         thread::spawn(move || {
             let current_version = env!("CARGO_PKG_VERSION");
-            if let Ok(resp) = ureq::get("https://api.github.com/repos/mabognar/xnano/releases/latest")
-                .set("User-Agent", "xnano-update-checker")
-                .timeout(Duration::from_secs(3))
+            if let Ok(mut resp) = ureq::get("https://api.github.com/repos/mabognar/xnano/releases/latest")
+                .header("User-Agent", "xnano-update-checker")
+                .config()
+                .timeout_global(Some(Duration::from_secs(3)))
+                .build()
                 .call()
             {
-                if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                if let Ok(json) = resp.body_mut().read_json::<serde_json::Value>() {
                     if let Some(tag) = json["tag_name"].as_str() {
                         let latest_version = tag.trim_start_matches('v');
                         if latest_version != current_version {
@@ -263,7 +268,7 @@ impl Editor {
     pub fn run(&mut self) -> io::Result<()> {
         terminal::enable_raw_mode()?;
         let mut stdout = io::stdout();
-        execute!(stdout, terminal::EnterAlternateScreen)?;
+        execute!(stdout, terminal::EnterAlternateScreen, EnableBracketedPaste)?;
         if self.mouse_enabled {
             execute!(stdout, EnableMouseCapture)?;
         }
@@ -324,7 +329,12 @@ impl Editor {
         while event::poll(Duration::from_millis(0))? {
             let _ = event::read()?;
         }
-        execute!(stdout, DisableMouseCapture, terminal::LeaveAlternateScreen)?;
+        execute!(
+            stdout,
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            terminal::LeaveAlternateScreen
+        )?;
         terminal::disable_raw_mode()?;
         print!("\x1b]112\x07");
         let _ = io::Write::flush(&mut io::stdout());
@@ -852,6 +862,12 @@ impl Editor {
                     }
                     _ => {}
                 }
+            }
+            Event::Paste(text) => {
+                self.highlight_match = None;
+                self.escape_pending = false;
+                self.previous_action_was_cut = false;
+                self.paste_text(&text);
             }
             _ => {}
         }

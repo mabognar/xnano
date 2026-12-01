@@ -12,6 +12,7 @@ pub trait EditExt {
     fn justify(&mut self);
     fn mark_modified(&mut self);
     fn paste_line(&mut self);
+    fn paste_text(&mut self, text: &str);
     fn redo(&mut self);
     fn snapshot(&mut self);
     fn undo(&mut self);
@@ -241,8 +242,6 @@ impl EditExt for Editor {
 
 
     fn paste_line(&mut self) {
-        self.snapshot();
-
         // try to sync from the OS clipboard first
         if let Ok(mut ctx) = arboard::Clipboard::new() {
             if let Ok(os_text) = ctx.get_text() {
@@ -250,12 +249,22 @@ impl EditExt for Editor {
             }
         }
 
-        if self.clipboard.is_empty() { return; }
+        let text = self.clipboard.clone();
+        self.paste_text(&text);
+    }
 
+
+    fn paste_text(&mut self, text: &str) {
+        if text.is_empty() { return; }
+
+        self.snapshot();
         self.delete_selection();
+
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let current_char = self.get_cursor_char_idx();
-        self.buffer.insert(current_char, &self.clipboard);
-        let new_idx = current_char + self.clipboard.chars().count();
+        self.buffer.insert(current_char, &normalized);
+
+        let new_idx = current_char + normalized.chars().count();
         self.cursor_y = self.buffer.char_to_line(new_idx);
         self.cursor_x = new_idx - self.buffer.line_to_char(self.cursor_y);
         self.desired_cursor_x = self.cursor_x;
@@ -313,3 +322,4 @@ impl EditExt for Editor {
     }
 
 }
+

@@ -86,46 +86,57 @@ impl PromptExt for Editor {
             queue!(stdout, cursor::MoveTo(display_cursor_x as u16, rows - 3))?;
             stdout.flush()?;
 
-            if let Event::Key(k) = event::read()? {
-                if k.kind != event::KeyEventKind::Press { continue; }
-                match k.code {
-                    KeyCode::Enter => {
-                        let final_string: String = chars.iter().collect();
-                        return Ok(if chars.is_empty() { None } else { Some(final_string) });
-                    }
-                    KeyCode::Esc => return Ok(None),
-                    KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => return Ok(None),
-                    KeyCode::Left => cursor_idx = cursor_idx.saturating_sub(1),
-                    KeyCode::Char('b') if k.modifiers.contains(KeyModifiers::CONTROL) => cursor_idx = cursor_idx.saturating_sub(1),
-                    KeyCode::Right => {
-                        if cursor_idx < chars.len() { cursor_idx += 1; }
-                    }
-                    KeyCode::Char('f') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                        if cursor_idx < chars.len() { cursor_idx += 1; }
-                    }
-                    KeyCode::Backspace => {
-                        if cursor_idx > 0 {
-                            cursor_idx -= 1;
-                            chars.remove(cursor_idx);
+            match event::read()? {
+                Event::Key(k) => {
+                    if k.kind != event::KeyEventKind::Press { continue; }
+                    match k.code {
+                        KeyCode::Enter => {
+                            let final_string: String = chars.iter().collect();
+                            return Ok(if chars.is_empty() { None } else { Some(final_string) });
                         }
-                    }
-                    KeyCode::Delete => {
-                        if cursor_idx < chars.len() {
-                            chars.remove(cursor_idx);
+                        KeyCode::Esc => return Ok(None),
+                        KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => return Ok(None),
+                        KeyCode::Left => cursor_idx = cursor_idx.saturating_sub(1),
+                        KeyCode::Char('b') if k.modifiers.contains(KeyModifiers::CONTROL) => cursor_idx = cursor_idx.saturating_sub(1),
+                        KeyCode::Right => {
+                            if cursor_idx < chars.len() { cursor_idx += 1; }
                         }
-                    }
-                    KeyCode::Char('d') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                        if cursor_idx < chars.len() {
-                            chars.remove(cursor_idx);
+                        KeyCode::Char('f') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                            if cursor_idx < chars.len() { cursor_idx += 1; }
                         }
+                        KeyCode::Backspace => {
+                            if cursor_idx > 0 {
+                                cursor_idx -= 1;
+                                chars.remove(cursor_idx);
+                            }
+                        }
+                        KeyCode::Delete => {
+                            if cursor_idx < chars.len() {
+                                chars.remove(cursor_idx);
+                            }
+                        }
+                        KeyCode::Char('d') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                            if cursor_idx < chars.len() {
+                                chars.remove(cursor_idx);
+                            }
+                        }
+                        // insert
+                        KeyCode::Char(c) if !c.is_control() => {
+                            chars.insert(cursor_idx, c);
+                            cursor_idx += 1;
+                        }
+                        _ => {}
                     }
-                    // insert
-                    KeyCode::Char(c) if !c.is_control() => {
-                        chars.insert(cursor_idx, c);
-                        cursor_idx += 1;
-                    }
-                    _ => {}
                 }
+                Event::Paste(text) => {
+                    for c in text.chars() {
+                        if !c.is_control() {
+                            chars.insert(cursor_idx, c);
+                            cursor_idx += 1;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -392,6 +403,14 @@ impl PromptExt for Editor {
                         }
                     }
                 }
+                Event::Paste(text) => {
+                    for c in text.chars() {
+                        if !c.is_control() {
+                            chars.insert(cursor_idx, c);
+                            cursor_idx += 1;
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -548,3 +567,4 @@ impl PromptExt for Editor {
 
 
 }
+
