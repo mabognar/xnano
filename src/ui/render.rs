@@ -1,29 +1,19 @@
+use crate::config::{UiColors};
 use crate::editor::{Editor, MenuState, MovementExt};
-use crate::config::ConfigExt;
 
 use crossterm::{
-    cursor,
-    queue,
+    cursor, queue,
     style::{Color, Print, SetBackgroundColor, SetForegroundColor},
     terminal::{self, ClearType},
 };
-use syntect::easy::HighlightLines;
-use syntect::highlighting::Style;
-use std::io::{self, stdout, Write};
 use std::env;
 use std::fs;
-
+use std::io::{self, stdout, Write};
+use std::path::Path;
+use syntect::easy::HighlightLines;
+use syntect::highlighting::Style;
 
 pub trait RenderExt {
-    fn draw_menu_line(writer: &mut io::Stdout, row: u16, cols: u16, col_width: usize,
-                      items: &[(&str, &str)], ui_bg: Color, key_fg: Color, text_fg: Color) -> io::Result<()>;
-    fn draw_screen(&mut self) -> io::Result<()>;
-    fn get_soft_wrap_metrics(line_chars: &[char], target_visual_x: Option<usize>, available_width: usize) -> (usize, usize, usize);
-}
-
-
-impl RenderExt for Editor {
-
     fn draw_menu_line(
         writer: &mut io::Stdout,
         row: u16,
@@ -32,72 +22,84 @@ impl RenderExt for Editor {
         items: &[(&str, &str)],
         ui_bg: Color,
         key_fg: Color,
-        text_fg: Color
-    ) -> io::Result<()> {
-        queue!(writer, cursor::MoveTo(0, row), SetBackgroundColor(ui_bg))?;
-        let mut printed = 0;
+        text_fg: Color,
+    ) -> io::Result<()>;
+    fn draw_screen(&mut self) -> io::Result<()>;
+    fn get_soft_wrap_metrics(
+        line_chars: &[char],
+        target_visual_x: Option<usize>,
+        available_width: usize,
+    ) -> (usize, usize, usize);
+}
 
-        for (cmd, desc) in items.iter() {
-            let cmd_chars = cmd.chars().count();
-            let desc_chars = desc.chars().count();
-            let total_chars = cmd_chars + desc_chars;
+struct ColorWriter<'a> {
+    out: &'a mut io::Stdout,
+    fg: Option<Color>,
+    bg: Option<Color>,
+}
 
-            if total_chars <= col_width {
-                let padding = " ".repeat(col_width - total_chars);
-                queue!(
-                    writer,
-                    SetForegroundColor(key_fg), Print(cmd),
-                    SetForegroundColor(text_fg), Print(format!("{}{}", desc, padding))
-                )?;
-            } else {
-                let max_desc = col_width.saturating_sub(cmd_chars);
-                let truncated_desc: String = desc.chars().take(max_desc).collect();
-                queue!(
-                    writer,
-                    SetForegroundColor(key_fg), Print(cmd),
-                    SetForegroundColor(text_fg), Print(truncated_desc)
-                )?;
-            }
-            printed += col_width;
+impl<'a> ColorWriter<'a> {
+    fn new(out: &'a mut io::Stdout) -> Self {
+        Self {
+            out,
+            fg: None,
+            bg: None,
         }
+    }
 
-        let end_pad = " ".repeat((cols as usize).saturating_sub(printed));
-        queue!(writer, Print(end_pad), SetBackgroundColor(Color::Reset))?;
+    fn set_fg(&mut self, color: Color) -> io::Result<()> {
+        if self.fg != Some(color) {
+            queue!(self.out, SetForegroundColor(color))?;
+            self.fg = Some(color);
+        }
         Ok(())
     }
 
+    fn set_bg(&mut self, color: Color) -> io::Result<()> {
+        if self.bg != Some(color) {
+            queue!(self.out, SetBackgroundColor(color))?;
+            self.bg = Some(color);
+        }
+        Ok(())
+    }
 
-    fn draw_screen(&mut self) -> io::Result<()> {
-        let mut stdout = stdout();
+    fn set_colors(&mut self, fg: Color, bg: Color) -> io::Result<()> {
+        self.set_fg(fg)?;
+        self.set_bg(bg)
+    }
+}
 
-        let (cols, rows) = terminal::size()?;
-        let visible_rows = rows.saturating_sub(3) as usize;
+fn should_wrap_before_word(
+    line_chars: &[char],
+    idx: usize,
+    current_x: usize,
+    available_width: usize,
+) -> bool {
+    if current_x == 0 || current_x >= available_width || idx == 0 || idx >= line_chars.len() {
+        return false;
+    }
+    if line_chars[idx].is_whitespace() || !line_chars[idx - 1].is_whitespace() {
+        return false;
+    }
+    let word_width = line_chars[idx..]
+        .iter()
+        .take_while(|c| !c.is_whitespace())
+        .count();
+    current_x + word_width > available_width
+}
 
-        let theme = &self.theme_set.themes[&self.current_theme];
-        let colors = Self::get_theme_colors(theme);
-
-        let ui_bg = colors.menu_bg;
-        // let title_fg = if colors.is_dark { Color::Reset } else { Color::Black };
-        let menu_key_fg = colors.accent;
-        let menu_text_fg = colors.fg;
-
-        let dollar_bg = if colors.is_dark { Color::Rgb { r: 180, g: 180, b: 180 } } else { Color::Rgb { r: 80, g: 80, b: 80 } };
-        let dollar_fg = if colors.is_dark { Color::Black } else { Color::White };
-
-        let version = env!("CARGO_PKG_VERSION");
-        let title = format!("xnano ({})   ", version);
-
-        queue!(stdout, cursor::MoveTo(0, 0), SetBackgroundColor(ui_bg))?;
-
-        let file_display_string = match self.filename.as_deref() {
+impl Editor {
+    fn draw_title_bar(&self, out: &mut io::Stdout, cols: u16, colors: UiColors) -> io::Result<()> {
+        let title = format!("xnano ({})   ", env!("CARGO_PKG_VERSION"));
+        let file_display = match self.filename.as_deref() {
             Some(name) => {
-                let path = std::path::Path::new(name);
+                let path = Path::new(name);
                 if path.is_absolute() {
                     name.to_string()
                 } else if let Ok(cwd) = env::current_dir() {
-                    let full_path = cwd.join(path);
-                    fs::canonicalize(&full_path)
-                        .unwrap_or(full_path)
+                    let full = cwd.join(path);
+                    fs::canonicalize(&full)
+                        .unwrap_or(full)
                         .to_string_lossy()
                         .into_owned()
                 } else {
@@ -107,9 +109,7 @@ impl RenderExt for Editor {
             None => String::from("New Buffer"),
         };
 
-        let file_section = format!("{}", file_display_string);
         let mod_star = if self.is_modified { "*" } else { "" };
-
         let total_bufs = self.inactive_buffers.len() + 1;
         let buf_indicator = if total_bufs > 1 {
             format!("Buf:{}/{} ", self.active_buffer_index + 1, total_bufs)
@@ -118,547 +118,605 @@ impl RenderExt for Editor {
         };
 
         let cursor_str = format!("   {}L:{} C:{}", buf_indicator, self.cursor_y + 1, self.cursor_x + 1);
+        let right_len = cursor_str.chars().count() + 5; // " SLME"
+        let max_left_len = (cols as usize).saturating_sub(right_len);
+        let title_len = title.chars().count();
+        let star_len = mod_star.len();
 
-        let indicators_len = cursor_str.chars().count() + 5;
-
-        let max_allowable_len = (cols as usize).saturating_sub(indicators_len);
-        let full_len = title.chars().count() + file_section.chars().count() + mod_star.chars().count();
-
-        // truncate only if the file path overflows, making room for the asterisk
-        let mut final_file_section = file_section.clone();
-        if full_len > max_allowable_len {
-            let allowed_file_len = max_allowable_len.saturating_sub(title.chars().count() + mod_star.chars().count());
-            if allowed_file_len > 1 {
-                // Calculate how many characters from the END of the path we can keep
-                let keep_len = allowed_file_len.saturating_sub(1);
-                let skip_len = file_section.chars().count().saturating_sub(keep_len);
-                // Skip the beginning characters and collect the tail
-                let tail: String = file_section.chars().skip(skip_len).collect();
-                // Prepend the single ellipsis character
-                final_file_section = format!("…{}", tail);
+        let final_file = if title_len + file_display.chars().count() + star_len > max_left_len {
+            let allowed = max_left_len.saturating_sub(title_len + star_len);
+            if allowed > 1 {
+                let keep = allowed - 1;
+                let skip = file_display.chars().count().saturating_sub(keep);
+                let tail: String = file_display.chars().skip(skip).collect();
+                format!("…{tail}")
             } else {
-                final_file_section = String::new();
+                String::new()
             }
-        }
-
-        let printed_left_len = title.chars().count() + final_file_section.chars().count() + mod_star.chars().count();
-        let pad2_len = (cols as usize).saturating_sub(printed_left_len + indicators_len);
-        let pad2 = " ".repeat(pad2_len);
-
-        // let inactive_color = Color::Rgb { r: 128, g: 128, b: 128 }; // Muted grey
-        let inactive_color = if colors.is_dark {
-            Color::Rgb { r: 100, g: 100, b: 100 } // grey for dark themes
         } else {
-            Color::Rgb { r: 180, g: 180, b: 180 } // grey for light themes
+            file_display
         };
-        let s_color = if self.soft_wrap { colors.indicator } else { inactive_color };
-        let l_color = if self.show_line_numbers { colors.indicator } else { inactive_color };
-        let m_color = if !self.line_marks.is_empty() { colors.indicator } else { inactive_color };
-        let e_color = if self.mouse_enabled { colors.indicator } else { inactive_color };
+
+        let left_len = title_len + final_file.chars().count() + star_len;
+        let pad = " ".repeat((cols as usize).saturating_sub(left_len + right_len));
+
+        let inactive = if colors.is_dark {
+            Color::Rgb { r: 100, g: 100, b: 100 }
+        } else {
+            Color::Rgb { r: 180, g: 180, b: 180 }
+        };
+        let flag_color = |active: bool| if active { colors.indicator } else { inactive };
 
         queue!(
-            stdout,
-            SetForegroundColor(menu_key_fg),
+            out,
+            cursor::MoveTo(0, 0),
+            SetBackgroundColor(colors.menu_bg),
+            SetForegroundColor(colors.accent),
             Print(&title),
             SetForegroundColor(colors.indicator),
-            Print(&final_file_section),
+            Print(&final_file),
             Print(mod_star),
-            Print(pad2),
-            SetForegroundColor(menu_key_fg),
+            Print(pad),
+            SetForegroundColor(colors.accent),
             Print(&cursor_str),
-            Print(" "), // Single space separating the cursor position from the indicators
-            SetForegroundColor(s_color),
+            Print(" "),
+            SetForegroundColor(flag_color(self.soft_wrap)),
             Print("S"),
-            SetForegroundColor(l_color),
+            SetForegroundColor(flag_color(self.show_line_numbers)),
             Print("L"),
-            SetForegroundColor(m_color),
+            SetForegroundColor(flag_color(!self.line_marks.is_empty())),
             Print("M"),
-            SetForegroundColor(e_color),
+            SetForegroundColor(flag_color(self.mouse_enabled)),
             Print("E"),
-            // Reset colors for the rest of the screen
             SetForegroundColor(Color::Reset),
             SetBackgroundColor(Color::Reset)
-        )?;
+        )
+    }
 
-        let syntax = if let Some(ref name) = self.filename {
-            let path = std::path::Path::new(name);
-            if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-                self.syntax_set.find_syntax_by_extension(ext).unwrap_or_else(|| self.syntax_set.find_syntax_plain_text())
-            } else {
-                self.syntax_set.find_syntax_plain_text()
-            }
-        } else {
-            self.syntax_set.find_syntax_plain_text()
-        };
-
-        let default_cross_bg = colors.bg;
-
-        let max_line_num_len = self.buffer.len_lines().to_string().len();
-        let gutter_width = if self.show_line_numbers {
-            max_line_num_len + 2
-        } else if !self.line_marks.is_empty() {
-            2
-        } else {
-            0
-        };
-        // let gutter_width = if self.show_line_numbers { max_line_num_len + 2 } else { 0 };
-        let available_width = (cols as usize).saturating_sub(gutter_width).saturating_sub(1);
-
+    fn draw_buffer_lines(
+        &mut self,
+        out: &mut io::Stdout,
+        cols: u16,
+        visible_rows: usize,
+        colors: UiColors,
+        max_line_num_len: usize,
+        gutter_width: usize,
+        available_width: usize,
+    ) -> io::Result<()> {
         let cursor_absolute = self.get_cursor_char_idx();
-        let mark_range = self.mark.map(|m| {
-            if m < cursor_absolute { (m, cursor_absolute) } else { (cursor_absolute, m) }
-        });
+        let mark_range = self.mark.map(|m| (m.min(cursor_absolute), m.max(cursor_absolute)));
 
-        let mut last_fg: Option<Color> = None;
-        let mut last_bg: Option<Color> = None;
+        let theme = &self.theme_set.themes[&self.current_theme];
+        let syntax = self
+            .filename
+            .as_deref()
+            .and_then(|n| Path::new(n).extension())
+            .and_then(|e| e.to_str())
+            .and_then(|ext| self.syntax_set.find_syntax_by_extension(ext))
+            .unwrap_or_else(|| self.syntax_set.find_syntax_plain_text());
+
+        let (dollar_bg, dollar_fg) = if colors.is_dark {
+            (Color::Rgb { r: 180, g: 180, b: 180 }, Color::Black)
+        } else {
+            (Color::Rgb { r: 80, g: 80, b: 80 }, Color::White)
+        };
+
+        let mut cw = ColorWriter::new(out);
         let mut fallback_highlighter = None;
-
         let mut terminal_y = 0;
         let mut file_y = self.row_offset;
 
         while terminal_y < visible_rows {
-            if file_y < self.buffer.len_lines() {
-                // instantiating highlightLines once per frame and reuse
-                if !self.highlight_cache.contains_key(&file_y) {
-                    if fallback_highlighter.is_none() {
-                        fallback_highlighter = Some(HighlightLines::new(syntax, theme));
-                    }
-                    let line_str = self.buffer.line(file_y).to_string();
-                    let ranges = fallback_highlighter.as_mut().unwrap().highlight_line(&line_str, &self.syntax_set).unwrap();
-                    let owned_ranges: Vec<(Style, String)> = ranges.into_iter().map(|(s, t)| (s, t.to_string())).collect();
-                    self.highlight_cache.insert(file_y, owned_ranges);
+            queue!(cw.out, cursor::MoveTo(0, (terminal_y + 1) as u16))?;
+
+            if file_y >= self.buffer.len_lines() {
+                cw.set_bg(colors.bg)?;
+                if self.show_line_numbers {
+                    queue!(cw.out, Print(" ".repeat(gutter_width)))?;
                 }
+                queue!(cw.out, terminal::Clear(ClearType::UntilNewLine))?;
+                terminal_y += 1;
+                file_y += 1;
+                continue;
+            }
 
-                let ranges = self.highlight_cache.get(&file_y).unwrap();
-                let line_chars: Vec<char> = self.buffer.line(file_y).chars().filter(|c| *c != '\n' && *c != '\r').collect();
+            if !self.highlight_cache.contains_key(&file_y) {
+                let hl = fallback_highlighter
+                    .get_or_insert_with(|| HighlightLines::new(syntax, theme));
+                let line_str = self.buffer.line(file_y).to_string();
+                let owned_ranges: Vec<(Style, String)> = hl
+                    .highlight_line(&line_str, &self.syntax_set)
+                    .map(|r| r.into_iter().map(|(s, t)| (s, t.to_string())).collect())
+                    .unwrap_or_default();
+                self.highlight_cache.insert(file_y, owned_ranges);
+            }
 
-                let mut visual_x = 0;
-                let mut line_char_idx = 0;
-                let line_has_search_highlight = self.highlight_match.map_or(false, |(h_y, _, _)| h_y == file_y);
+            if gutter_width > 0 {
+                let mark_indicator = if self.line_marks.contains(&file_y) { "*" } else { " " };
+                let gutter_str = if self.show_line_numbers {
+                    format!("{:>width$}{} ", file_y + 1, mark_indicator, width = max_line_num_len)
+                } else {
+                    format!("{mark_indicator} ")
+                };
+                cw.set_colors(colors.accent, colors.bg)?;
+                queue!(cw.out, Print(gutter_str))?;
+            }
 
-                queue!(stdout, cursor::MoveTo(0, (terminal_y + 1) as u16))?;
+            let ranges = &self.highlight_cache[&file_y];
+            let line_chars: Vec<char> = if self.soft_wrap {
+                self.buffer
+                    .line(file_y)
+                    .chars()
+                    .filter(|&c| c != '\n' && c != '\r')
+                    .collect()
+            } else {
+                Vec::new()
+            };
 
-                if gutter_width > 0 {
-                    // check for the mark
-                    let mark_indicator = if self.line_marks.contains(&file_y) { "*" } else { " " };
+            let line_start_char = self.buffer.line_to_char(file_y);
+            let search_range = self
+                .highlight_match
+                .and_then(|(h_y, start, end)| (h_y == file_y).then_some((start, end)));
 
-                    // format the gutter string depending on the line-number setting
-                    let gutter_str = if self.show_line_numbers {
-                        format!("{:>width$}{} ", file_y + 1, mark_indicator, width = max_line_num_len)
-                    } else {
-                        format!("{} ", mark_indicator)
-                    };
+            let mut visual_x = 0;
+            let mut line_char_idx = 0;
+            let mut printed_on_line = 0;
 
-                    // print the gutter
-                    if last_bg != Some(default_cross_bg) { queue!(stdout, SetBackgroundColor(default_cross_bg))?; last_bg = Some(default_cross_bg); }
-                    if last_fg != Some(menu_key_fg) { queue!(stdout, SetForegroundColor(menu_key_fg))?; last_fg = Some(menu_key_fg); }
-                    queue!(stdout, Print(gutter_str))?;
-                }
+            'char_loop: for (style, text) in ranges {
+                let token_fg = Color::Rgb {
+                    r: style.foreground.r,
+                    g: style.foreground.g,
+                    b: style.foreground.b,
+                };
+                let token_bg = Color::Rgb {
+                    r: style.background.r,
+                    g: style.background.g,
+                    b: style.background.b,
+                };
 
-                let mut printed_on_current_line = 0;
-
-                'char_loop: for (style, text) in ranges {
-                    let syn_color = style.foreground;
-                    let cross_color = Color::Rgb { r: syn_color.r, g: syn_color.g, b: syn_color.b };
-                    let syn_bg = style.background;
-                    let cross_bg = Color::Rgb { r: syn_bg.r, g: syn_bg.g, b: syn_bg.b };
-
-                    if last_fg != Some(cross_color) {
-                        queue!(stdout, SetForegroundColor(cross_color))?;
-                        last_fg = Some(cross_color);
+                for ch in text.chars() {
+                    if ch == '\n' || ch == '\r' {
+                        line_char_idx += 1;
+                        continue;
                     }
-                    if last_bg != Some(cross_bg) {
-                        queue!(stdout, SetBackgroundColor(cross_bg))?;
-                        last_bg = Some(cross_bg);
-                    }
 
-                    for ch in text.chars() {
-                        if ch == '\n' || ch == '\r' {
-                            line_char_idx += 1;
-                            continue;
-                        }
-
-                        let is_wrap_space = self.soft_wrap
-                            && (printed_on_current_line == 0 || printed_on_current_line >= available_width)
+                    if self.soft_wrap {
+                        let is_wrap_space = (printed_on_line == 0 || printed_on_line >= available_width)
                             && line_char_idx > 0
                             && ch.is_whitespace();
-
                         if is_wrap_space {
                             line_char_idx += 1;
                             continue;
                         }
-
-                        if self.soft_wrap && printed_on_current_line > 0 && printed_on_current_line < available_width {
-                            let is_start_of_word = line_char_idx > 0
-                                && line_chars.get(line_char_idx - 1).map_or(false, |c| c.is_whitespace())
-                                && !ch.is_whitespace();
-
-                            if is_start_of_word {
-                                let mut word_width = 0;
-                                let mut peek_idx = line_char_idx;
-                                while peek_idx < line_chars.len() && !line_chars[peek_idx].is_whitespace() {
-                                    word_width += 1;
-                                    peek_idx += 1;
-                                }
-
-                                if printed_on_current_line + word_width > available_width {
-                                    printed_on_current_line = available_width;
-                                }
-                            }
+                        if should_wrap_before_word(
+                            &line_chars,
+                            line_char_idx,
+                            printed_on_line,
+                            available_width,
+                        ) {
+                            printed_on_line = available_width;
                         }
+                    }
 
-                        let absolute_char_idx = self.buffer.line_to_char(file_y) + line_char_idx;
+                    let is_highlighted = if let Some((h_start, h_end)) = search_range {
+                        line_char_idx >= h_start && line_char_idx < h_end
+                    } else if let Some((m_start, m_end)) = mark_range {
+                        let abs_idx = line_start_char + line_char_idx;
+                        abs_idx >= m_start && abs_idx < m_end
+                    } else {
+                        false
+                    };
 
-                        let is_highlighted = if line_has_search_highlight {
-                            if let Some((_, h_start, h_end)) = self.highlight_match {
-                                line_char_idx >= h_start && line_char_idx < h_end
-                            } else { false }
-                        } else if let Some((m_start, m_end)) = mark_range {
-                            absolute_char_idx >= m_start && absolute_char_idx < m_end
-                        } else {
-                            false
-                        };
+                    let (fg, bg) = if is_highlighted {
+                        (Color::White, Color::Red)
+                    } else {
+                        (token_fg, token_bg)
+                    };
 
-                        let display_chars = if ch == '\t' { vec![' '; 4 - (visual_x % 4)] } else { vec![ch] };
+                    let (display_ch, repeat_count) = if ch == '\t' {
+                        (' ', 4 - (visual_x % 4))
+                    } else {
+                        (ch, 1)
+                    };
 
-                        for display_ch in display_chars {
-                            if self.soft_wrap {
-                                if printed_on_current_line >= available_width {
-                                    if last_bg != Some(default_cross_bg) { queue!(stdout, SetBackgroundColor(default_cross_bg))?; last_bg = Some(default_cross_bg); }
-                                    queue!(stdout, terminal::Clear(ClearType::UntilNewLine))?;
-                                    terminal_y += 1;
-                                    if terminal_y >= visible_rows { break 'char_loop; }
-
-                                    queue!(stdout, cursor::MoveTo(0, (terminal_y + 1) as u16))?;
-                                    if self.show_line_numbers {
-                                        queue!(stdout, Print(" ".repeat(gutter_width)))?;
-                                    }
-                                    // re-apply styles after clearing line
-                                    if last_fg != Some(cross_color) { queue!(stdout, SetForegroundColor(cross_color))?; last_fg = Some(cross_color); }
-                                    if last_bg != Some(cross_bg) { queue!(stdout, SetBackgroundColor(cross_bg))?; last_bg = Some(cross_bg); }
-                                    printed_on_current_line = 0;
+                    for _ in 0..repeat_count {
+                        if self.soft_wrap {
+                            if printed_on_line >= available_width {
+                                cw.set_bg(colors.bg)?;
+                                queue!(cw.out, terminal::Clear(ClearType::UntilNewLine))?;
+                                terminal_y += 1;
+                                if terminal_y >= visible_rows {
+                                    break 'char_loop;
                                 }
-
-                                if is_highlighted {
-                                    if last_bg != Some(Color::Red) { queue!(stdout, SetBackgroundColor(Color::Red))?; last_bg = Some(Color::Red); }
-                                    if last_fg != Some(Color::White) { queue!(stdout, SetForegroundColor(Color::White))?; last_fg = Some(Color::White); }
+                                queue!(cw.out, cursor::MoveTo(0, (terminal_y + 1) as u16))?;
+                                if gutter_width > 0 {
+                                    queue!(cw.out, Print(" ".repeat(gutter_width)))?;
                                 }
-                                queue!(stdout, Print(display_ch))?;
-                                if is_highlighted {
-                                    // Revert immediately back to the current token's syntax color
-                                    if last_bg != Some(cross_bg) { queue!(stdout, SetBackgroundColor(cross_bg))?; last_bg = Some(cross_bg); }
-                                    if last_fg != Some(cross_color) { queue!(stdout, SetForegroundColor(cross_color))?; last_fg = Some(cross_color); }
-                                }
-
-                                printed_on_current_line += 1;
-                                visual_x += 1;
-                            } else {
-                                if visual_x >= self.col_offset && printed_on_current_line < available_width {
-                                    if is_highlighted {
-                                        if last_bg != Some(Color::Red) { queue!(stdout, SetBackgroundColor(Color::Red))?; last_bg = Some(Color::Red); }
-                                        if last_fg != Some(Color::White) { queue!(stdout, SetForegroundColor(Color::White))?; last_fg = Some(Color::White); }
-                                    }
-                                    queue!(stdout, Print(display_ch))?;
-                                    if is_highlighted {
-                                        if last_bg != Some(cross_bg) { queue!(stdout, SetBackgroundColor(cross_bg))?; last_bg = Some(cross_bg); }
-                                        if last_fg != Some(cross_color) { queue!(stdout, SetForegroundColor(cross_color))?; last_fg = Some(cross_color); }
-                                    }
-                                    printed_on_current_line += 1;
-                                }
-                                visual_x += 1;
+                                printed_on_line = 0;
                             }
+                            cw.set_colors(fg, bg)?;
+                            queue!(cw.out, Print(display_ch))?;
+                            printed_on_line += 1;
+                        } else if visual_x >= self.col_offset && printed_on_line < available_width {
+                            cw.set_colors(fg, bg)?;
+                            queue!(cw.out, Print(display_ch))?;
+                            printed_on_line += 1;
                         }
-                        line_char_idx += 1;
+                        visual_x += 1;
                     }
+                    line_char_idx += 1;
                 }
-
-                if last_bg != Some(default_cross_bg) { queue!(stdout, SetBackgroundColor(default_cross_bg))?; last_bg = Some(default_cross_bg); }
-                queue!(stdout, terminal::Clear(ClearType::UntilNewLine))?;
-
-                if !self.soft_wrap {
-                    let needs_left_dollar = self.col_offset > 0;
-                    let needs_right_dollar = visual_x > self.col_offset + available_width;
-
-                    if needs_left_dollar {
-                        if last_bg != Some(dollar_bg) { queue!(stdout, SetBackgroundColor(dollar_bg))?; last_bg = Some(dollar_bg); }
-                        if last_fg != Some(dollar_fg) { queue!(stdout, SetForegroundColor(dollar_fg))?; last_fg = Some(dollar_fg); }
-                        queue!(stdout, cursor::MoveTo(gutter_width as u16, (terminal_y + 1) as u16), Print('$'))?;
-                    }
-                    if needs_right_dollar {
-                        if last_bg != Some(dollar_bg) { queue!(stdout, SetBackgroundColor(dollar_bg))?; last_bg = Some(dollar_bg); }
-                        if last_fg != Some(dollar_fg) { queue!(stdout, SetForegroundColor(dollar_fg))?; last_fg = Some(dollar_fg); }
-                        queue!(stdout, cursor::MoveTo(cols - 1, (terminal_y + 1) as u16), Print('$'))?;
-                    }
-                }
-
-                // reset before moving to the next line
-                if last_bg != Some(default_cross_bg) { queue!(stdout, SetBackgroundColor(default_cross_bg))?; last_bg = Some(default_cross_bg); }
-                if last_fg != Some(Color::Reset) { queue!(stdout, SetForegroundColor(Color::Reset))?; last_fg = Some(Color::Reset); }
-
-            } else {
-                queue!(stdout, cursor::MoveTo(0, (terminal_y + 1) as u16))?;
-                if self.show_line_numbers {
-                    if last_bg != Some(default_cross_bg) { queue!(stdout, SetBackgroundColor(default_cross_bg))?; last_bg = Some(default_cross_bg); }
-                    queue!(stdout, Print(" ".repeat(gutter_width)))?;
-                }
-                if last_bg != Some(default_cross_bg) { queue!(stdout, SetBackgroundColor(default_cross_bg))?; last_bg = Some(default_cross_bg); }
-                queue!(stdout, terminal::Clear(ClearType::UntilNewLine))?;
             }
 
+            cw.set_bg(colors.bg)?;
+            queue!(cw.out, terminal::Clear(ClearType::UntilNewLine))?;
+
+            if !self.soft_wrap {
+                if self.col_offset > 0 {
+                    cw.set_colors(dollar_fg, dollar_bg)?;
+                    queue!(cw.out, cursor::MoveTo(gutter_width as u16, (terminal_y + 1) as u16), Print('$'))?;
+                }
+                if visual_x > self.col_offset + available_width {
+                    cw.set_colors(dollar_fg, dollar_bg)?;
+                    queue!(cw.out, cursor::MoveTo(cols.saturating_sub(1), (terminal_y + 1) as u16), Print('$'))?;
+                }
+            }
+
+            cw.set_colors(Color::Reset, colors.bg)?;
             terminal_y += 1;
             file_y += 1;
         }
 
-        if !self.status_message.is_empty() {
-            queue!(stdout, cursor::MoveTo(0, rows - 3))?;
-            queue!(
-                stdout,
-                SetBackgroundColor(ui_bg),
-                SetForegroundColor(menu_key_fg)
-            )?;
+        Ok(())
+    }
 
-            let mut printed_len = 0;
-
-            let status_text = format!("{}", self.status_message);
-            queue!(stdout, SetForegroundColor(menu_key_fg), Print(&status_text))?;
-            printed_len += status_text.len();
-
-            let status_fill = " ".repeat((cols as usize).saturating_sub(printed_len));
-            queue!(
-                stdout,
-                Print(status_fill),
-                SetBackgroundColor(Color::Reset),
-                SetForegroundColor(Color::Reset)
-            )?;
+    fn draw_status_bar(
+        &self,
+        out: &mut io::Stdout,
+        cols: u16,
+        rows: u16,
+        colors: UiColors,
+    ) -> io::Result<()> {
+        if self.status_message.is_empty() {
+            return Ok(());
         }
+        let pad = " ".repeat((cols as usize).saturating_sub(self.status_message.chars().count()));
+        queue!(
+            out,
+            cursor::MoveTo(0, rows.saturating_sub(3)),
+            SetBackgroundColor(colors.menu_bg),
+            SetForegroundColor(colors.accent),
+            Print(&self.status_message),
+            Print(pad),
+            SetBackgroundColor(Color::Reset),
+            SetForegroundColor(Color::Reset)
+        )
+    }
+
+    fn draw_bottom_menu(
+        &self,
+        out: &mut io::Stdout,
+        cols: u16,
+        rows: u16,
+        colors: UiColors,
+    ) -> io::Result<()> {
+        let mut draw_pair = |width: usize, top: &[(&str, &str)], bot: &[(&str, &str)]| -> io::Result<()> {
+            Self::draw_menu_line(
+                out,
+                rows.saturating_sub(2),
+                cols,
+                width,
+                top,
+                colors.menu_bg,
+                colors.accent,
+                colors.fg,
+            )?;
+            Self::draw_menu_line(
+                out,
+                rows.saturating_sub(1),
+                cols,
+                width,
+                bot,
+                colors.menu_bg,
+                colors.accent,
+                colors.fg,
+            )
+        };
 
         let col_width = (cols as usize) / 6;
 
         match self.menu_state {
             MenuState::Menu1 => {
-
-                let cut_label = if self.mark.is_some() {
-                    " Cut Sel"
+                let (cut_lbl, copy_lbl, mark_lbl) = if self.mark.is_some() {
+                    (" Cut Sel", " Copy Sel", " Unmark")
                 } else {
-                    " Cut Line"
+                    (" Cut Line", " Copy Line", " Mark Beg")
                 };
-
-                let copy_label = if self.mark.is_some() {
-                    " Copy Sel"
-                } else {
-                    " Copy Line"
-                };
-
-                let mark_label = if self.mark.is_some() {
-                    " Unmark"
-                } else {
-                    " Mark Beg"
-                };
-
-                let menu1 = [
-                    ("^O", " Write Out"), ("^R", " Read File"), ("^J", " Justify"),
-                    ("^K", cut_label), ("M+A", mark_label),
-                    ("M+O", " Other 1/4")
-                ];
-                Self::draw_menu_line(&mut stdout, rows - 2, cols, col_width, &menu1, ui_bg, menu_key_fg, menu_text_fg)?;
-
-                let menu2 = [
-                    ("^X", " Exit"), ("^W", " Where Is"), ("^\\", " Replace"), ("^C", copy_label), (" ^V", " Paste"), (" ^H", " Help")
-                ];
-                Self::draw_menu_line(&mut stdout, rows - 1, cols, col_width, &menu2, ui_bg, menu_key_fg, menu_text_fg)?;
+                draw_pair(
+                    col_width,
+                    &[
+                        ("^O", " Write Out"),
+                        ("^R", " Read File"),
+                        ("^J", " Justify"),
+                        ("^K", cut_lbl),
+                        ("M+A", mark_lbl),
+                        ("M+O", " Other 1/4"),
+                    ],
+                    &[
+                        ("^X", " Exit"),
+                        ("^W", " Where Is"),
+                        ("^\\", " Replace"),
+                        ("^C", copy_lbl),
+                        (" ^V", " Paste"),
+                        (" ^H", " Help"),
+                    ],
+                )
             }
-            MenuState::Menu2 => {
-                let menu1 = [
-                    ("M+U", " Undo"), ("M+C", " Cur Pos"), ("^T", " To Spell"), ("M+M", " Line Mrk"), ("M+,", " Prev Mrk"), ("M+O", " Other 2/4")
-                ];
-                Self::draw_menu_line(&mut stdout, rows - 2, cols, col_width, &menu1, ui_bg, menu_key_fg, menu_text_fg)?;
-                let menu2 = [
-                    ("M+R", " Redo"), (" ^L", " To Line"), ("^D", " Delete"), ("M+]", " Go Brkt"), ("M+.", " Next Mrk"), (" ^H", " Help")
-                ];
-                Self::draw_menu_line(&mut stdout, rows - 1, cols, col_width, &menu2, ui_bg, menu_key_fg, menu_text_fg)?;
-            }
-            MenuState::Menu3 => {
-                let menu1 = [
-                    ("^P", " Prv Lne"), ("  ^Y", " Prv Pg"), ("^B", " Back Chr"), ("M+B", " Back Wrd"), ("^A", " Beg Line"), ("M+O", " Other 3/4")
-                ];
-                Self::draw_menu_line(&mut stdout, rows - 2, cols, col_width, &menu1, ui_bg, menu_key_fg, menu_text_fg)?;
-                let menu2 = [
-                    ("^N", " Nxt Line"), ("^Spc", " Nxt Pg"), ("^F", " Frwd Chr"), ("M+F", " Frwd Wrd"), ("^E", " End Line"), (" ^H", " Help")
-                ];
-                Self::draw_menu_line(&mut stdout, rows - 1, cols, col_width, &menu2, ui_bg, menu_key_fg, menu_text_fg)?;
-            }
-            MenuState::Menu4 => {
-                let menu1 = [
-                    ("M+S", " Soft Wrp"), ("M+T", " Theme"), ("M+I", " New Buf"), ("M+>", " Next Buf"), ("M+V", " Update"), ("M+O", " Other 4/4")
-                ];
-                Self::draw_menu_line(&mut stdout, rows - 2, cols, col_width, &menu1, ui_bg, menu_key_fg, menu_text_fg)?;
-                let menu2 = [
-                    ("M+L", " Line Num"), ("M+E", " Mouse"), ("", ""), ("M+<", " Prev Buf"), ("", ""), (" ^H", " Help")
-                ];
-                Self::draw_menu_line(&mut stdout, rows - 1, cols, col_width, &menu2, ui_bg, menu_key_fg, menu_text_fg)?;
-            }
-            MenuState::YesNoCancel => {
-                let menu1 = [(" Y", " Yes")];
-                Self::draw_menu_line(&mut stdout, rows - 2, cols, col_width, &menu1, ui_bg, menu_key_fg, menu_text_fg)?;
-
-                let menu2 = [(" N", " No"), ("^C", " Cancel")];
-                Self::draw_menu_line(&mut stdout, rows - 1, cols, col_width, &menu2, ui_bg, menu_key_fg, menu_text_fg)?;
-            }
-            MenuState::ReplaceAction => {
-                let menu1 = [(" Y", " Yes"), (" A", " All")];
-                Self::draw_menu_line(&mut stdout, rows - 2, cols, col_width, &menu1, ui_bg, menu_key_fg, menu_text_fg)?;
-
-                let menu2 = [(" N", " No"), ("^C", " Cancel")];
-                Self::draw_menu_line(&mut stdout, rows - 1, cols, col_width, &menu2, ui_bg, menu_key_fg, menu_text_fg)?;
-            }
-            MenuState::CancelOnly => {
-                let menu1 = [];
-                Self::draw_menu_line(&mut stdout, rows - 2, cols, col_width, &menu1, ui_bg, menu_key_fg, menu_text_fg)?;
-
-                let menu2 = [("^C", " Cancel")];
-                Self::draw_menu_line(&mut stdout, rows - 1, cols, col_width, &menu2, ui_bg, menu_key_fg, menu_text_fg)?;
-            }
+            MenuState::Menu2 => draw_pair(
+                col_width,
+                &[
+                    ("M+U", " Undo"),
+                    ("M+C", " Cur Pos"),
+                    ("^T", " To Spell"),
+                    ("M+M", " Line Mrk"),
+                    ("M+,", " Prev Mrk"),
+                    ("M+O", " Other 2/4"),
+                ],
+                &[
+                    ("M+R", " Redo"),
+                    (" ^L", " To Line"),
+                    ("^D", " Delete"),
+                    ("M+]", " Go Brkt"),
+                    ("M+.", " Next Mrk"),
+                    (" ^H", " Help"),
+                ],
+            ),
+            MenuState::Menu3 => draw_pair(
+                col_width,
+                &[
+                    ("^P", " Prv Lne"),
+                    ("  ^Y", " Prv Pg"),
+                    ("^B", " Back Chr"),
+                    ("M+B", " Back Wrd"),
+                    ("^A", " Beg Line"),
+                    ("M+O", " Other 3/4"),
+                ],
+                &[
+                    ("^N", " Nxt Line"),
+                    ("^Spc", " Nxt Pg"),
+                    ("^F", " Frwd Chr"),
+                    ("M+F", " Frwd Wrd"),
+                    ("^E", " End Line"),
+                    (" ^H", " Help"),
+                ],
+            ),
+            MenuState::Menu4 => draw_pair(
+                col_width,
+                &[
+                    ("M+S", " Soft Wrp"),
+                    ("M+T", " Theme"),
+                    ("M+I", " New Buf"),
+                    ("M+>", " Next Buf"),
+                    ("M+V", " Update"),
+                    ("M+O", " Other 4/4"),
+                ],
+                &[
+                    ("M+L", " Line Num"),
+                    ("M+E", " Mouse"),
+                    ("", ""),
+                    ("M+<", " Prev Buf"),
+                    ("", ""),
+                    (" ^H", " Help"),
+                ],
+            ),
+            MenuState::YesNoCancel => draw_pair(
+                col_width,
+                &[(" Y", " Yes")],
+                &[(" N", " No"), ("^C", " Cancel")],
+            ),
+            MenuState::ReplaceAction => draw_pair(
+                col_width,
+                &[(" Y", " Yes"), (" A", " All")],
+                &[(" N", " No"), ("^C", " Cancel")],
+            ),
+            MenuState::CancelOnly => draw_pair(col_width, &[], &[("^C", " Cancel")]),
             MenuState::PromptWithBrowser => {
-                let menu1 = [("^T", " To Files")];
-                Self::draw_menu_line(&mut stdout, rows - 2, cols, col_width, &menu1, ui_bg, menu_key_fg, menu_text_fg)?;
-
-                let menu2 = [("^C", " Cancel")];
-                Self::draw_menu_line(&mut stdout, rows - 1, cols, col_width, &menu2, ui_bg, menu_key_fg, menu_text_fg)?;
+                draw_pair(col_width, &[("^T", " To Files")], &[("^C", " Cancel")])
             }
             MenuState::SpellCheck => {
-                let col_width = (cols as usize) / 5;
-
-                // Dynamically build the suggestions for Menu 1
                 let keys = ["1", "2", "3", "4", "5"];
-                let formatted_sugs: Vec<String> = self.current_suggestions
+                let formatted: Vec<String> = self
+                    .current_suggestions
                     .iter()
-                    .map(|s| format!(" {}", s))
+                    .map(|s| format!(" {s}"))
                     .collect();
 
-                let mut menu1_items: Vec<(&str, &str)> = Vec::new();
-
-                if formatted_sugs.is_empty() {
-                    menu1_items.push(("", "No suggestions"));
+                let top_items: Vec<(&str, &str)> = if formatted.is_empty() {
+                    vec![("", "No suggestions")]
                 } else {
-                    for (i, sug) in formatted_sugs.iter().enumerate() {
-                        let key = keys.get(i).unwrap_or(&"");
-                        menu1_items.push((key, sug.as_str()));
-                    }
-                }
+                    formatted
+                        .iter()
+                        .enumerate()
+                        .map(|(i, sug)| (*keys.get(i).unwrap_or(&""), sug.as_str()))
+                        .collect()
+                };
 
-                Self::draw_menu_line(&mut stdout, rows - 2, cols, col_width, &menu1_items, ui_bg, menu_key_fg, menu_text_fg)?;
-
-                // Define the fixed commands for Menu 2
-                let menu2 = [("^C", " Cancel"), ("I", " Ignore"), ("A", " Add to Dict")];
-                Self::draw_menu_line(&mut stdout, rows - 1, cols, col_width, &menu2, ui_bg, menu_key_fg, menu_text_fg)?;
+                draw_pair(
+                    (cols as usize) / 5,
+                    &top_items,
+                    &[("^C", " Cancel"), ("I", " Ignore"), ("A", " Add to Dict")],
+                )
             }
         }
-
-        let cursor_screen_y;
-        let cursor_screen_x;
-
-        if self.soft_wrap {
-            let mut temp_screen_y = 0;
-
-            for i in self.row_offset..self.cursor_y {
-                let line_str = self.buffer.line(i).to_string();
-                let chars: Vec<char> = line_str.chars().filter(|c| *c != '\n' && *c != '\r').collect();
-                let (lines, _, _) = Self::get_soft_wrap_metrics(&chars, None, available_width);
-                temp_screen_y += lines;
-            }
-
-            let cursor_line_str = self.buffer.line(self.cursor_y).to_string();
-            let cursor_chars: Vec<char> = cursor_line_str.chars().filter(|c| *c != '\n' && *c != '\r').collect();
-            let cursor_visual = self.get_visual_cursor_x();
-
-            let (_, target_y, target_x) = Self::get_soft_wrap_metrics(&cursor_chars, Some(cursor_visual), available_width);
-
-            temp_screen_y += target_y;
-            cursor_screen_x = gutter_width + target_x;
-            cursor_screen_y = temp_screen_y;
-        } else {
-            cursor_screen_y = self.cursor_y.saturating_sub(self.row_offset);
-            cursor_screen_x = gutter_width + self.get_visual_cursor_x().saturating_sub(self.col_offset);
-        }
-
-        let safe_screen_y = cursor_screen_y.min(visible_rows.saturating_sub(1)) + 1;
-        let safe_screen_x = cursor_screen_x.min((cols as usize).saturating_sub(1));
-
-        queue!(stdout, cursor::MoveTo(safe_screen_x as u16, safe_screen_y as u16))?;
-        stdout.flush()?;
-        Ok(())
     }
 
+    fn position_cursor(
+        &self,
+        out: &mut io::Stdout,
+        cols: u16,
+        visible_rows: usize,
+        gutter_width: usize,
+        available_width: usize,
+    ) -> io::Result<()> {
+        let (cursor_screen_y, cursor_screen_x) = if self.soft_wrap {
+            let mut screen_y = 0;
+            for i in self.row_offset..self.cursor_y {
+                let chars: Vec<char> = self
+                    .buffer
+                    .line(i)
+                    .chars()
+                    .filter(|&c| c != '\n' && c != '\r')
+                    .collect();
+                let (lines, _, _) = Self::get_soft_wrap_metrics(&chars, None, available_width);
+                screen_y += lines;
+            }
 
-    fn get_soft_wrap_metrics(line_chars: &[char], target_visual_x: Option<usize>, available_width: usize) -> (usize, usize, usize) {
+            let cursor_chars: Vec<char> = self
+                .buffer
+                .line(self.cursor_y)
+                .chars()
+                .filter(|&c| c != '\n' && c != '\r')
+                .collect();
+            let (_, target_y, target_x) = Self::get_soft_wrap_metrics(
+                &cursor_chars,
+                Some(self.get_visual_cursor_x()),
+                available_width,
+            );
+            (screen_y + target_y, gutter_width + target_x)
+        } else {
+            (
+                self.cursor_y.saturating_sub(self.row_offset),
+                gutter_width + self.get_visual_cursor_x().saturating_sub(self.col_offset),
+            )
+        };
+
+        let safe_y = cursor_screen_y.min(visible_rows.saturating_sub(1)) + 1;
+        let safe_x = cursor_screen_x.min((cols as usize).saturating_sub(1));
+        queue!(out, cursor::MoveTo(safe_x as u16, safe_y as u16))
+    }
+}
+
+impl RenderExt for Editor {
+    fn draw_menu_line(
+        writer: &mut io::Stdout,
+        row: u16,
+        cols: u16,
+        col_width: usize,
+        items: &[(&str, &str)],
+        ui_bg: Color,
+        key_fg: Color,
+        text_fg: Color,
+    ) -> io::Result<()> {
+        queue!(writer, cursor::MoveTo(0, row), SetBackgroundColor(ui_bg))?;
+        let mut printed = 0;
+
+        for &(cmd, desc) in items {
+            let cmd_chars = cmd.chars().count();
+            let desc_chars = desc.chars().count();
+            let total_chars = cmd_chars + desc_chars;
+
+            queue!(
+                writer,
+                SetForegroundColor(key_fg),
+                Print(cmd),
+                SetForegroundColor(text_fg)
+            )?;
+            if total_chars <= col_width {
+                queue!(writer, Print(desc), Print(" ".repeat(col_width - total_chars)))?;
+            } else {
+                let max_desc = col_width.saturating_sub(cmd_chars);
+                let truncated: String = desc.chars().take(max_desc).collect();
+                queue!(writer, Print(truncated))?;
+            }
+            printed += col_width;
+        }
+
+        let end_pad = " ".repeat((cols as usize).saturating_sub(printed));
+        queue!(writer, Print(end_pad), SetBackgroundColor(Color::Reset))
+    }
+
+    fn draw_screen(&mut self) -> io::Result<()> {
+        let mut out = stdout();
+        let (cols, rows) = terminal::size()?;
+        let visible_rows = rows.saturating_sub(3) as usize;
+        let colors = self.colors;
+
+        let max_line_num_len = self.buffer.len_lines().to_string().len();
+        let gutter_width = self.gutter_width();
+        let available_width = (cols as usize)
+            .saturating_sub(gutter_width)
+            .saturating_sub(1);
+
+        self.draw_title_bar(&mut out, cols, colors)?;
+        self.draw_buffer_lines(
+            &mut out,
+            cols,
+            visible_rows,
+            colors,
+            max_line_num_len,
+            gutter_width,
+            available_width,
+        )?;
+        self.draw_status_bar(&mut out, cols, rows, colors)?;
+        self.draw_bottom_menu(&mut out, cols, rows, colors)?;
+        self.position_cursor(&mut out, cols, visible_rows, gutter_width, available_width)?;
+
+        out.flush()
+    }
+
+    fn get_soft_wrap_metrics(
+        line_chars: &[char],
+        target_visual_x: Option<usize>,
+        available_width: usize,
+    ) -> (usize, usize, usize) {
         let mut current_y = 0;
         let mut current_x = 0;
         let mut target_y = 0;
         let mut target_x = 0;
         let mut visual_x = 0;
 
-        for (i, &ch) in line_chars.iter().enumerate() {
-            let is_start_of_word = i > 0 && line_chars[i - 1].is_whitespace() && !ch.is_whitespace();
-            if is_start_of_word && current_x > 0 && current_x < available_width {
-                let mut word_width = 0;
-                let mut peek_idx = i;
-                while peek_idx < line_chars.len() && !line_chars[peek_idx].is_whitespace() {
-                    word_width += 1;
-                    peek_idx += 1;
-                }
-                if current_x + word_width > available_width {
-                    current_x = available_width; // Force wrap
+        let record_target = |vx: usize, cx: usize, cy: usize, ty: &mut usize, tx: &mut usize| {
+            if Some(vx) == target_visual_x {
+                if cx >= available_width {
+                    *ty = cy + 1;
+                    *tx = 0;
+                } else {
+                    *ty = cy;
+                    *tx = cx;
                 }
             }
+        };
 
-            // skip spaces that would appear at the start of a wrapped line
-            let is_wrap_space = (current_x == 0 || current_x >= available_width) && i > 0 && ch.is_whitespace();
+        for (i, &ch) in line_chars.iter().enumerate() {
+            if should_wrap_before_word(line_chars, i, current_x, available_width) {
+                current_x = available_width;
+            }
+
+            let is_wrap_space =
+                (current_x == 0 || current_x >= available_width) && i > 0 && ch.is_whitespace();
             let display_chars = if ch == '\t' { 4 - (visual_x % 4) } else { 1 };
 
             if is_wrap_space {
-                // cursor tracking
                 for _ in 0..display_chars {
-                    if Some(visual_x) == target_visual_x {
-                        target_y = if current_x >= available_width { current_y + 1 } else { current_y };
-                        target_x = 0;
-                    }
+                    record_target(visual_x, current_x, current_y, &mut target_y, &mut target_x);
                     visual_x += 1;
                 }
                 continue;
             }
 
             for _ in 0..display_chars {
-                if Some(visual_x) == target_visual_x {
-                    if current_x >= available_width {
-                        target_y = current_y + 1;
-                        target_x = 0;
-                    } else {
-                        target_y = current_y;
-                        target_x = current_x;
-                    }
-                }
-
+                record_target(visual_x, current_x, current_y, &mut target_y, &mut target_x);
                 if current_x >= available_width {
                     current_y += 1;
                     current_x = 0;
                 }
-
                 current_x += 1;
                 visual_x += 1;
             }
         }
 
-        if Some(visual_x) == target_visual_x {
-            if current_x >= available_width {
-                target_y = current_y + 1;
-                target_x = 0;
-            } else {
-                target_y = current_y;
-                target_x = current_x;
-            }
-        }
-
+        record_target(visual_x, current_x, current_y, &mut target_y, &mut target_x);
         (current_y + 1, target_y, target_x)
     }
-
 }
+

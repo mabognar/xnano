@@ -1,105 +1,137 @@
-use crate::editor::{EditExt, Editor, MenuState, MovementExt};
 use crate::config::ConfigExt;
-use crate::ui::{RenderExt, PromptExt, HelpExt};
+use crate::editor::{EditExt, Editor, MenuState, MovementExt};
+use crate::ui::{HelpExt, PromptExt, RenderExt};
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
+use std::path::Path;
 
 pub trait SpellExt {
-    fn load_dictionary() -> HashSet<String>;
     fn find_next_misspelled(&self, start_idx: usize) -> Option<(String, usize, usize)>;
-    fn spell_check(&mut self) -> io::Result<()>;
     fn get_suggestions(word: &str, dict: &HashSet<String>) -> Vec<String>;
     fn get_distance(a: &str, b: &str) -> usize;
+    fn load_dictionary() -> HashSet<String>;
+    fn spell_check(&mut self) -> io::Result<()>;
 }
 
+fn load_words_from_file(path: &Path, dict: &mut HashSet<String>) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        dict.insert(line.trim().to_lowercase());
+    }
+    true
+}
+
+fn capitalize_like(original: &str, suggestion: String) -> String {
+    if !original.chars().next().is_some_and(char::is_uppercase) {
+        return suggestion;
+    }
+    let mut chars = suggestion.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
 
 impl SpellExt for Editor {
+    fn find_next_misspelled(&self, start_idx: usize) -> Option<(String, usize, usize)> {
+        let dict = self.dictionary.as_ref()?;
+        let total = self.buffer.len_chars();
+        if start_idx >= total {
+            return None;
+        }
+
+        let mut word_start = None;
+        let mut word = String::new();
+
+        for (i, c) in self.buffer.chars_at(start_idx).enumerate() {
+            let actual_idx = start_idx + i;
+            if c.is_alphabetic() {
+                if word_start.is_none() {
+                    word_start = Some(actual_idx);
+                }
+                word.push(c);
+            } else if let Some(start) = word_start.take() {
+                if !dict.contains(&word.to_lowercase()) {
+                    return Some((word, start, actual_idx));
+                }
+                word.clear();
+            }
+        }
+
+        if let Some(start) = word_start {
+            if !dict.contains(&word.to_lowercase()) {
+                return Some((word, start, total));
+            }
+        }
+        None
+    }
+
+    fn get_suggestions(word: &str, dict: &HashSet<String>) -> Vec<String> {
+        let mut scored: Vec<(&str, usize)> = dict
+            .iter()
+            .filter(|w| (w.len() as isize - word.len() as isize).abs() <= 2)
+            .filter_map(|w| {
+                let dist = Self::get_distance(word, w);
+                (dist <= 3).then_some((w.as_str(), dist))
+            })
+            .collect();
+
+        scored.sort_unstable_by_key(|&(_, dist)| dist);
+        scored.into_iter().take(6).map(|(w, _)| w.to_string()).collect()
+    }
+
+    fn get_distance(a: &str, b: &str) -> usize {
+        let a: Vec<char> = a.chars().collect();
+        let b: Vec<char> = b.chars().collect();
+        let mut prev: Vec<usize> = (0..=b.len()).collect();
+        let mut curr = vec![0; b.len() + 1];
+
+        for (i, &a_char) in a.iter().enumerate() {
+            curr[0] = i + 1;
+            for (j, &b_char) in b.iter().enumerate() {
+                let cost = usize::from(a_char != b_char);
+                curr[j + 1] = (curr[j] + 1).min(prev[j + 1] + 1).min(prev[j] + cost);
+            }
+            std::mem::swap(&mut prev, &mut curr);
+        }
+        prev[b.len()]
+    }
 
     fn load_dictionary() -> HashSet<String> {
         let mut dict = HashSet::new();
 
-        // load standard system dictionary
-        let dict_paths = ["/usr/share/dict/words", "/usr/dict/words"];
-        for path in dict_paths {
-            if let Ok(file) = File::open(path) {
-                let reader = BufReader::new(file);
-                for line in reader.lines().map_while(Result::ok) {
-                    dict.insert(line.trim().to_lowercase());
-                }
+        for path in ["/usr/share/dict/words", "/usr/dict/words"] {
+            if load_words_from_file(Path::new(path), &mut dict) {
                 break;
             }
         }
 
-        // load custom dictionary (if it exists)
-        if let Some(mut custom_path) = Self::get_base_dir() {
-            custom_path.push("custom_dict.txt");
-            if let Ok(file) = File::open(&custom_path) {
-                let reader = BufReader::new(file);
-                for line in reader.lines().map_while(Result::ok) {
-                    dict.insert(line.trim().to_lowercase());
-                }
-            }
+        if let Some(base) = Self::get_base_dir() {
+            load_words_from_file(&base.join("custom_dict.txt"), &mut dict);
         }
 
         dict
     }
 
-
-    fn find_next_misspelled(&self, start_idx: usize) -> Option<(String, usize, usize)> {
-        let dict = self.dictionary.as_ref().unwrap();
-        let mut in_word = false;
-        let mut word_start = 0;
-        let mut word = String::new();
-
-        let chars = self.buffer.chars().skip(start_idx);
-        for (i, c) in chars.enumerate() {
-            let actual_idx = start_idx + i;
-            if c.is_alphabetic() {
-                if !in_word {
-                    in_word = true;
-                    word_start = actual_idx;
-                }
-                word.push(c);
-            } else {
-                if in_word {
-                    if !dict.contains(&word.to_lowercase()) {
-                        return Some((word, word_start, actual_idx));
-                    }
-                    in_word = false;
-                    word.clear();
-                }
-            }
-        }
-        if in_word && !dict.contains(&word.to_lowercase()) {
-            return Some((word, word_start, self.buffer.len_chars()));
-        }
-        None
-    }
-
-
     fn spell_check(&mut self) -> io::Result<()> {
         let original_menu = self.menu_state;
-
-        if self.dictionary.is_none() {
-            self.dictionary = Some(Self::load_dictionary());
-        }
+        self.dictionary.get_or_insert_with(Self::load_dictionary);
 
         let mut current_idx = 0;
         let mut corrections = 0;
 
         while let Some((word, start, end)) = self.find_next_misspelled(current_idx) {
             let lower_word = word.to_lowercase();
-
             if self.ignored_words.contains(&lower_word) {
                 current_idx = end;
                 continue;
             }
 
-            self.cursor_y = self.buffer.char_to_line(start);
-            self.cursor_x = start - self.buffer.line_to_char(self.cursor_y);
-            self.desired_cursor_x = self.cursor_x;
+            self.set_cursor_from_char_idx(start);
             self.scroll()?;
 
             let word_len = word.chars().count();
@@ -107,120 +139,65 @@ impl SpellExt for Editor {
             self.draw_screen()?;
 
             let dict = self.dictionary.as_ref().unwrap();
-            let raw_suggestions = Self::get_suggestions(&lower_word, dict);
-
-            // check if the original word's first character is uppercase
-            let is_capitalized = word.chars().next().map_or(false, char::is_uppercase);
-
-            // format the suggestions to match the original casing
-            let formatted_suggestions: Vec<String> = if is_capitalized {
-                raw_suggestions.into_iter().map(|s| {
-                    let mut chars = s.chars();
-                    match chars.next() {
-                        None => String::new(),
-                        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                    }
-                }).collect()
-            } else {
-                raw_suggestions
-            };
-
-            // store the correctly cased suggestions
-            self.current_suggestions = formatted_suggestions.into_iter().take(5).collect();
+            self.current_suggestions = Self::get_suggestions(&lower_word, dict)
+                .into_iter()
+                .take(5)
+                .map(|s| capitalize_like(&word, s))
+                .collect();
 
             self.menu_state = MenuState::SpellCheck;
-
             let choice_result = self.prompt("Replace with: ", false)?;
-
             self.menu_state = original_menu;
 
-            let current_suggs_copy = self.current_suggestions.clone();
-            self.current_suggestions.clear();
+            let suggestions = std::mem::take(&mut self.current_suggestions);
+            self.highlight_match = None;
 
-            if let Some(choice) = choice_result {
-                let choice_clean = choice.trim().to_lowercase();
+            let Some(choice) = choice_result else {
+                self.set_status(String::from("Spell check cancelled"));
+                return Ok(());
+            };
 
-                if choice_clean == "i" {
-                    self.ignored_words.insert(lower_word);
-                    current_idx = end;
-                } else if choice_clean == "a" {
-                    // add to dictionary
-                    self.dictionary.as_mut().unwrap().insert(lower_word.clone());
-
-                    // write to file
-                    if let Some(mut custom_path) = Self::get_base_dir() {
-                        custom_path.push("custom_dict.txt");
-                        // OpenOptions allows us to append to the file, or create it if it doesn't exist
-                        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(custom_path) {
-                            let _ = writeln!(file, "{}", lower_word);
-                        }
+            let choice_clean = choice.trim().to_lowercase();
+            if choice_clean == "i" {
+                self.ignored_words.insert(lower_word);
+                current_idx = end;
+            } else if choice_clean == "a" {
+                self.dictionary.as_mut().unwrap().insert(lower_word.clone());
+                if let Some(base) = Self::get_base_dir() {
+                    if let Ok(mut file) = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(base.join("custom_dict.txt"))
+                    {
+                        let _ = writeln!(file, "{lower_word}");
                     }
+                }
+                current_idx = end;
+            } else {
+                let replacement = match choice_clean.parse::<usize>() {
+                    Ok(num) if num > 0 && num <= suggestions.len() => Some(suggestions[num - 1].as_str()),
+                    Ok(_) => None,
+                    Err(_) if !choice.is_empty() => Some(choice.as_str()),
+                    Err(_) => None,
+                };
 
-                    current_idx = end;
-                } else if let Ok(num) = choice_clean.parse::<usize>() {
-                    if num > 0 && num <= current_suggs_copy.len() {
-                        self.snapshot();
-                        let replacement = &current_suggs_copy[num - 1];
-                        self.buffer.remove(start..end);
-                        self.buffer.insert(start, replacement);
-                        current_idx = start + replacement.chars().count();
-                        corrections += 1;
-                        self.mark_modified();
-                    } else {
-                        current_idx = end;
-                    }
-                } else if !choice.is_empty() {
+                if let Some(repl) = replacement {
                     self.snapshot();
                     self.buffer.remove(start..end);
-                    self.buffer.insert(start, &choice);
-                    current_idx = start + choice.chars().count();
+                    self.buffer.insert(start, repl);
+                    current_idx = start + repl.chars().count();
                     corrections += 1;
                     self.mark_modified();
                 } else {
                     current_idx = end;
                 }
-            } else {
-                self.highlight_match = None;
-                self.set_status(String::from("Spell check cancelled"));
-                return Ok(());
             }
-
-            self.highlight_match = None;
         }
 
-        self.set_status(format!("Spell check complete. {} corrections made.", corrections));
+        self.set_status(format!(
+            "Spell check complete. {corrections} corrections made."
+        ));
         Ok(())
     }
-
-
-    fn get_suggestions(word: &str, dict: &HashSet<String>) -> Vec<String> {
-        let mut scored: Vec<(&String, usize)> = dict.iter()
-            .filter(|w| (w.len() as isize - word.len() as isize).abs() <= 2)
-            .map(|w| (w, Self::get_distance(word, w)))
-            .filter(|(_, dist)| *dist <= 3)
-            .collect();
-
-        scored.sort_by_key(|&(_, dist)| dist);
-        scored.into_iter().take(6).map(|(w, _)| w.clone()).collect()
-    }
-
-
-    fn get_distance(a: &str, b: &str) -> usize {
-        let a: Vec<char> = a.chars().collect();
-        let b: Vec<char> = b.chars().collect();
-        let mut cache: Vec<usize> = (0..=b.len()).collect();
-        let mut result = cache.clone();
-
-        for (i, &a_char) in a.iter().enumerate() {
-            result[0] = i + 1;
-            for (j, &b_char) in b.iter().enumerate() {
-                let cost = if a_char == b_char { 0 } else { 1 };
-                result[j + 1] = (result[j] + 1).min(cache[j + 1] + 1).min(cache[j] + cost);
-            }
-            cache.copy_from_slice(&result);
-        }
-        result[b.len()]
-    }
-
 }
 

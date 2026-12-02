@@ -1,5 +1,4 @@
 use crate::editor::{Editor, FileExt, MenuState};
-use crate::config::ConfigExt;
 use crate::ui::{BrowserExt};
 use crate::ui::{RenderExt, HelpExt};
 
@@ -17,8 +16,8 @@ use std::io::{self, stdout, Write};
 pub trait PromptExt {
     fn inline_prompt(&self, prefix: &str, initial_input: &str) -> io::Result<Option<String>>;
     fn prompt(&mut self, prompt_text: &str, allow_browser: bool) -> io::Result<Option<String>>;
-    fn prompt_yn(&mut self, prompt_text: &str) -> io::Result<Option<bool>>;
     fn prompt_replace(&mut self, prompt_text: &str) -> io::Result<Option<char>>;
+    fn prompt_yn(&mut self, prompt_text: &str) -> io::Result<Option<bool>>;
 }
 
 
@@ -28,8 +27,9 @@ impl PromptExt for Editor {
         let mut chars: Vec<char> = initial_input.chars().collect();
         let mut cursor_idx = chars.len();
         let mut stdout = stdout();
-        let theme = &self.theme_set.themes[&self.current_theme];
-        let colors = Self::get_theme_colors(theme);
+        // let theme = &self.theme_set.themes[&self.current_theme];
+        let colors = self.colors;
+        // let colors = Self::get_theme_colors(theme);
 
         // --- NEW: Tracks our horizontal scrolling window ---
         let mut view_start = 0;
@@ -235,8 +235,7 @@ impl PromptExt for Editor {
             }
 
             queue!(stdout, cursor::MoveTo(prompt_len as u16, rows - 3))?;
-            let theme = &self.theme_set.themes[&self.current_theme];
-            let colors = Self::get_theme_colors(theme);
+            let colors = self.colors;
 
             queue!(
                 stdout,
@@ -417,6 +416,70 @@ impl PromptExt for Editor {
     }
 
 
+    fn prompt_replace(&mut self, prompt_text: &str) -> io::Result<Option<char>> {
+        let original_menu = self.menu_state;
+        self.menu_state = MenuState::ReplaceAction;
+        self.status_time = None;
+        let mut result = None;
+
+        loop {
+            self.status_message = prompt_text.to_string();
+            self.draw_screen()?;
+
+            let (_, rows) = terminal::size()?;
+            let mut stdout = stdout();
+
+            let cursor_x = self.status_message.len();
+            queue!(stdout, cursor::MoveTo(cursor_x as u16, rows - 3))?;
+            stdout.flush()?;
+
+            let ev = event::read()?;
+            match ev {
+                Event::Key(key) => {
+                    if key.kind != event::KeyEventKind::Press { continue; }
+                    match key.code {
+                        KeyCode::Char('y') | KeyCode::Char('Y') => { self.clear_status(); result = Some('y'); break; }
+                        KeyCode::Char('n') | KeyCode::Char('N') => { self.clear_status(); result = Some('n'); break; }
+                        KeyCode::Char('a') | KeyCode::Char('A') => { self.clear_status(); result = Some('a'); break; }
+                        KeyCode::Esc => { self.set_status(String::from("Cancelled")); break; }
+                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => { self.set_status(String::from("Cancelled")); break; }
+                        _ => {}
+                    }
+                }
+                Event::Mouse(mouse) => {
+                    if mouse.kind == event::MouseEventKind::Down(event::MouseButton::Left) {
+                        let (cols, rows) = terminal::size()?;
+                        if mouse.row >= rows - 2 {
+                            let is_top = mouse.row == rows - 2;
+                            let col_width = (cols as usize) / 6;
+                            let col_idx = (mouse.column as usize) / col_width;
+
+                            if is_top {
+                                match col_idx {
+                                    0 => { self.clear_status(); result = Some('y'); break; } // Y Yes
+                                    1 => { self.clear_status(); result = Some('a'); break; } // A All
+                                    _ => {}
+                                }
+                            } else {
+                                match col_idx {
+                                    0 => { self.clear_status(); result = Some('n'); break; } // N No
+                                    1 => { self.set_status(String::from("Cancelled")); break; } // ^C Cancel
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        self.menu_state = MenuState::Menu1;
+        self.menu_state = original_menu;
+        Ok(result)
+    }
+
+
     fn prompt_yn(&mut self, prompt_text: &str) -> io::Result<Option<bool>> {
         let original_menu = self.menu_state; // Capture state to prevent jump-back bugs
         self.menu_state = MenuState::YesNoCancel;
@@ -498,70 +561,6 @@ impl PromptExt for Editor {
         }
 
         self.menu_state = original_menu; // Restore original state
-        Ok(result)
-    }
-
-
-    fn prompt_replace(&mut self, prompt_text: &str) -> io::Result<Option<char>> {
-        let original_menu = self.menu_state;
-        self.menu_state = MenuState::ReplaceAction;
-        self.status_time = None;
-        let mut result = None;
-
-        loop {
-            self.status_message = prompt_text.to_string();
-            self.draw_screen()?;
-
-            let (_, rows) = terminal::size()?;
-            let mut stdout = stdout();
-
-            let cursor_x = self.status_message.len();
-            queue!(stdout, cursor::MoveTo(cursor_x as u16, rows - 3))?;
-            stdout.flush()?;
-
-            let ev = event::read()?;
-            match ev {
-                Event::Key(key) => {
-                    if key.kind != event::KeyEventKind::Press { continue; }
-                    match key.code {
-                        KeyCode::Char('y') | KeyCode::Char('Y') => { self.clear_status(); result = Some('y'); break; }
-                        KeyCode::Char('n') | KeyCode::Char('N') => { self.clear_status(); result = Some('n'); break; }
-                        KeyCode::Char('a') | KeyCode::Char('A') => { self.clear_status(); result = Some('a'); break; }
-                        KeyCode::Esc => { self.set_status(String::from("Cancelled")); break; }
-                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => { self.set_status(String::from("Cancelled")); break; }
-                        _ => {}
-                    }
-                }
-                Event::Mouse(mouse) => {
-                    if mouse.kind == event::MouseEventKind::Down(event::MouseButton::Left) {
-                        let (cols, rows) = terminal::size()?;
-                        if mouse.row >= rows - 2 {
-                            let is_top = mouse.row == rows - 2;
-                            let col_width = (cols as usize) / 6;
-                            let col_idx = (mouse.column as usize) / col_width;
-
-                            if is_top {
-                                match col_idx {
-                                    0 => { self.clear_status(); result = Some('y'); break; } // Y Yes
-                                    1 => { self.clear_status(); result = Some('a'); break; } // A All
-                                    _ => {}
-                                }
-                            } else {
-                                match col_idx {
-                                    0 => { self.clear_status(); result = Some('n'); break; } // N No
-                                    1 => { self.set_status(String::from("Cancelled")); break; } // ^C Cancel
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        self.menu_state = MenuState::Menu1;
-        self.menu_state = original_menu;
         Ok(result)
     }
 
