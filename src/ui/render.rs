@@ -33,9 +33,9 @@ pub trait RenderExt {
 }
 
 struct ColorWriter<'a> {
-    out: &'a mut io::Stdout,
-    fg: Option<Color>,
     bg: Option<Color>,
+    fg: Option<Color>,
+    out: &'a mut io::Stdout,
 }
 
 impl<'a> ColorWriter<'a> {
@@ -145,7 +145,7 @@ impl Editor {
         } else {
             Color::Rgb { r: 180, g: 180, b: 180 }
         };
-        let flag_color = |active: bool| if active { colors.indicator } else { inactive };
+        let flag_color = |active: bool| if active { colors.title } else { inactive };
 
         queue!(
             out,
@@ -153,7 +153,7 @@ impl Editor {
             SetBackgroundColor(colors.menu_bg),
             SetForegroundColor(colors.accent),
             Print(&title),
-            SetForegroundColor(colors.indicator),
+            SetForegroundColor(colors.title),
             Print(&final_file),
             Print(mod_star),
             Print(pad),
@@ -232,14 +232,23 @@ impl Editor {
             }
 
             if gutter_width > 0 {
-                let mark_indicator = if self.line_marks.contains(&file_y) { "*" } else { " " };
-                let gutter_str = if self.show_line_numbers {
-                    format!("{:>width$}{} ", file_y + 1, mark_indicator, width = max_line_num_len)
+                let has_mark = self.line_marks.contains(&file_y);
+                if self.show_line_numbers {
+                    cw.set_colors(colors.accent, colors.bg)?;
+                    queue!(
+                        cw.out,
+                        Print(format!("{:>width$}", file_y + 1, width = max_line_num_len))
+                    )?;
                 } else {
-                    format!("{mark_indicator} ")
-                };
-                cw.set_colors(colors.accent, colors.bg)?;
-                queue!(cw.out, Print(gutter_str))?;
+                    cw.set_bg(colors.bg)?;
+                }
+
+                if has_mark {
+                    cw.set_colors(colors.title, colors.bg)?;
+                    queue!(cw.out, Print("* "))?;
+                } else {
+                    queue!(cw.out, Print("  "))?;
+                }
             }
 
             let ranges = &self.highlight_cache[&file_y];

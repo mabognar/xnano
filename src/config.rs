@@ -5,7 +5,6 @@ use crossterm::style::Color;
 use include_dir::{include_dir, Dir};
 use std::env;
 use std::fs;
-// use std::io::Write;
 use std::path::{Path, PathBuf};
 use syntect::highlighting::Theme;
 
@@ -13,25 +12,17 @@ static BUNDLED_THEMES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/themes");
 
 #[derive(Clone, Copy)]
 pub struct UiColors {
+    pub accent: Color,
     pub bg: Color,
     pub fg: Color,
+    pub is_dark: bool,
     pub menu_bg: Color,
     pub selected_bg: Color,
-    pub accent: Color,
-    pub is_dark: bool,
-    pub indicator: Color,
+    pub title: Color,
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb { r, g, b }
-}
-
-fn shift_color(c: syntect::highlighting::Color, delta: u8, lighten: bool) -> Color {
-    if lighten {
-        rgb(c.r.saturating_add(delta), c.g.saturating_add(delta), c.b.saturating_add(delta))
-    } else {
-        rgb(c.r.saturating_sub(delta), c.g.saturating_sub(delta), c.b.saturating_sub(delta))
-    }
 }
 
 pub trait ConfigExt {
@@ -66,7 +57,6 @@ impl ConfigExt for Editor {
         self.apply_cursor_color();
         self.save_config();
 
-        // Wipe highlight caches for active and inactive buffers so they redraw with the new theme
         self.clear_cache();
         for state in &mut self.inactive_buffers {
             state.highlight_cache.clear();
@@ -104,42 +94,67 @@ impl ConfigExt for Editor {
         let raw_bg = theme.settings.background.unwrap_or(syntect::highlighting::Color { r: 0, g: 0, b: 0, a: 255 });
         let raw_fg = theme.settings.foreground.unwrap_or(syntect::highlighting::Color { r: 255, g: 255, b: 255, a: 255 });
 
+        let bg = rgb(raw_bg.r, raw_bg.g, raw_bg.b);
+        let fg = rgb(raw_fg.r, raw_fg.g, raw_fg.b);
+
         let is_dark = (raw_bg.r as u32 + raw_bg.g as u32 + raw_bg.b as u32) < 384;
         let menu_bg = shift_color(raw_bg, 20, is_dark);
         let selected_bg = shift_color(raw_bg, 40, raw_bg.r < 128);
 
-        let find_scope_color = |keys: &[&str]| -> Option<Color> {
-            theme.scopes.iter().find_map(|item| {
-                let fg = item.style.foreground?;
-                let scope = format!("{:?}", item.scope).to_lowercase();
-                keys.iter().any(|k| scope.contains(k)).then(|| rgb(fg.r, fg.g, fg.b))
-            })
+        let find_theme_color = |keys: &[&str], exclude: &[Color], min_diff: i16| -> Option<Color> {
+            for key in keys {
+                for item in &theme.scopes {
+                    let scope_str = format!("{:?}", item.scope).to_lowercase();
+                    if scope_str.contains(key) {
+                        if let Some(c) = item.style.foreground {
+                            let col = rgb(c.r, c.g, c.b);
+                            let too_close = exclude.iter().any(|&ex| match ex {
+                                Color::Rgb { r, g, b } => {
+                                    (c.r as i16 - r as i16).abs()
+                                        + (c.g as i16 - g as i16).abs()
+                                        + (c.b as i16 - b as i16).abs()
+                                        < min_diff
+                                }
+                                _ => col == ex,
+                            });
+                            if !too_close {
+                                return Some(col);
+                            }
+                        }
+                    }
+                }
+            }
+            None
         };
 
-        let lower_name = theme.name.as_deref().unwrap_or_default().to_lowercase();
-        let accent = if lower_name.contains("catppuccin") {
-            if is_dark { rgb(249, 226, 175) } else { rgb(223, 142, 29) }
-        } else if lower_name.contains("base16") {
-            if is_dark { rgb(250, 188, 45) } else { rgb(200, 60, 20) }
-        } else {
-            find_scope_color(&["entity.name.function", "variable"])
-                .unwrap_or(if is_dark { rgb(100, 200, 255) } else { rgb(20, 100, 180) })
-        };
+        let accent_keys = &["variable", "support", "storage"];
+        let accent = find_theme_color(accent_keys, &[bg, fg], 60)
+            .or_else(|| find_theme_color(accent_keys, &[bg, fg], 1))
+            .unwrap_or(if is_dark { rgb(100, 200, 255) } else { rgb(20, 100, 180) });
 
-        let indicator = find_scope_color(&["constant.numeric", "markup.inserted", "support.type"])
-            .unwrap_or(rgb(255, 100, 100));
+        let title_keys = &[
+            "keyword",
+            "entity.name.tag",
+            "string",
+            "constant",
+            "storage",
+            "support",
+        ];
+        let title = find_theme_color(title_keys, &[bg, fg, accent], 60)
+            .or_else(|| find_theme_color(title_keys, &[bg, fg, accent], 1))
+            .unwrap_or(if is_dark { rgb(200, 200, 100) } else { rgb(100, 100, 50) });
 
-        // let cursor_hex = if is_dark { "#646464" } else { "#b4b4b4" };
-        // print!("\x1b]12;{cursor_hex}\x07");
-        // let _ = std::io::stdout().flush();
+        // let indicator = find_scope_color(&["constant.numeric", "markup.inserted", "support.type"])
+        //     .unwrap_or(rgb(255, 100, 100));
 
         UiColors {
-            bg: rgb(raw_bg.r, raw_bg.g, raw_bg.b),
-            fg: rgb(raw_fg.r, raw_fg.g, raw_fg.b),
+            bg,
+            fg,
             menu_bg,
             selected_bg,
             accent,
-            indicator,
+            title,
+            // indicator,
             is_dark,
         }
     }
@@ -196,3 +211,10 @@ impl ConfigExt for Editor {
     }
 }
 
+fn shift_color(c: syntect::highlighting::Color, delta: u8, lighten: bool) -> Color {
+    if lighten {
+        rgb(c.r.saturating_add(delta), c.g.saturating_add(delta), c.b.saturating_add(delta))
+    } else {
+        rgb(c.r.saturating_sub(delta), c.g.saturating_sub(delta), c.b.saturating_sub(delta))
+    }
+}
