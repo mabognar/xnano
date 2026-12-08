@@ -77,7 +77,7 @@ brew update && brew upgrade xnano
    ```bash
    brew --version
    brew install mabognar/tap/xnano
-   xtop
+   xnano
    ```
 
 
