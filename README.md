@@ -81,14 +81,14 @@ brew update && brew upgrade xnano
    ```
 
 
-## Download
+## Download Binaries
 For macOS and Linux (.deb) binaries, go to
 ````
 https://github.com/mabognar/xnano/releases/latest
 ````
 
 
-## Build
+## Build from source
 If you have Rust/Cargo installed,
 ```bash
 cargo install xnano
