@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT"
 keywords = ["text", "editor", "terminal", "syntax"]
 categories = ["text-editors"]
-description = "Terminal text editor, fast, easy-to-use, modern features. Tested with macOS, Linux, BSD."
+description = "Terminal text editor - fast, easy-to-use, modern features. Tested with macOS, Linux, WSL 2, BSD."
 readme = true
 documentation = "https://docs.rs/xnano"
 repository = "https://github.com/mabognar/xnano"
@@ -15,8 +15,8 @@ crossterm = "0.29.0"
 ropey = "1.6.1"
 syntect = "5.3.0"
 include_dir = "0.7.4"
-ureq = { version = "3.5.2", features = ["json"] }
-serde_json = "1.0.154"
+ureq = { version = "3.6.0", features = ["json"] }
+serde_json = "1.0.157"
 webbrowser = "1.2.8"
 regex = "1.13.2"
 arboard = "3.7.0"
