@@ -3,7 +3,6 @@ terminal text editor - fast, easy-to-use, modern features
 
 <img width="852" height="700" alt="xnano1" src="https://github.com/user-attachments/assets/479e8c56-5a40-4312-abf8-1fed286b20b7" />
 <img width="852" height="700" alt="xnano2" src="https://github.com/user-attachments/assets/1c4ea614-51ed-467b-b7bf-d16f84ae9b25" />
-<img width="852" height="700" alt="xnano3" src="https://github.com/user-attachments/assets/e994620c-7c5a-49dc-b460-2459c0133f48" />
 
 
 # Important Note for MacOS users
