@@ -6,7 +6,17 @@ terminal text editor - fast, easy-to-use, modern features
 <img width="852" height="700" alt="xnano3" src="https://github.com/user-attachments/assets/e994620c-7c5a-49dc-b460-2459c0133f48" />
 
 
-## Install with Homebrew (macOS, Linux, and WSL 2)
+# Important Note for MacOS users
+On MacOS, make sure you have 'Use Option as Meta' selected in your terminal settings
+
+
+# Installation Options
+
+## 1. Download Binaries
+For macOS and Linux (.deb, .rpm) binaries, go to
+<pre><code><a href="https://github.com/mabognar/xnano/releases/latest">https://github.com/mabognar/xnano/releases/latest</a></code></pre>
+
+## 2. Install with Homebrew (macOS, Linux, and WSL 2)
 
 If you already have Homebrew installed, run:
 
@@ -81,25 +91,10 @@ brew update && brew upgrade xnano
    ```
 
 
-## Download Binaries
-For macOS and Linux (.deb) binaries, go to
-````
-https://github.com/mabognar/xnano/releases/latest
-````
-
-
-## Build from source
+## 3. Build from source
 If you have Rust/Cargo installed,
 ```bash
 cargo install xnano
 ```
 
 
-## Important Notes
-### MacOS Users
-    - On MacOS, make sure you have 'Use Option as Meta' selected in your terminal settings
-### Configuration
-    - Mouse is supported for some actions
-    - Settings are stored in ~/.config/xnano/xnanorc
-    - Themes are stored in ~/.config/xnano/themes
-    - Additional .tmTheme themes can be added to ~/.config/xnano/themes

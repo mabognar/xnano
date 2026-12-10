@@ -31,3 +31,21 @@ Terminal text editor - fast, easy-to-use, modern features.
 """
 section = "text editor"
 priority = "optional"
+assets = [
+    ["target/release/xnano", "usr/local/bin/", "755"],
+]
+
+[package.metadata.rpm]
+package = "xnano"
+
+[package.metadata.rpm.cargo]
+buildflags = []
+
+[package.metadata.rpm.files]
+"usr/local/bin/xnano" = { source = "target/release/xnano", mode = "755" }
+
+[package.metadata.generate-rpm]
+auto-req = "no"
+assets = [
+    { source = "target/release/xnano", dest = "/usr/bin/xnano", mode = "0755" },
+]
