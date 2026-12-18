@@ -11,6 +11,7 @@ pub trait EditExt {
     fn insert_tab(&mut self);
     fn justify(&mut self);
     fn mark_modified(&mut self);
+    fn mark_modified_from(&mut self, line: usize);
     fn paste_line(&mut self);
     fn paste_text(&mut self, text: &str);
     fn redo(&mut self);
@@ -85,8 +86,8 @@ impl EditExt for Editor {
 
                 self.mark = None; // Unmark after cutting
                 self.set_status(String::from("Cut selection"));
-                self.mark_modified();
-            }
+                // self.mark_modified();
+                self.mark_modified_from(self.cursor_y);            }
         } else {
             // no mark, do full-line cut
             let start_char = self.buffer.line_to_char(self.cursor_y);
@@ -112,7 +113,8 @@ impl EditExt for Editor {
                 self.cursor_y = max_y;
             }
             self.set_status(String::from("Cut line"));
-            self.mark_modified();
+            // self.mark_modified();
+            self.mark_modified_from(self.cursor_y);
         }
 
         if let Ok(mut ctx) = arboard::Clipboard::new() {
@@ -130,7 +132,8 @@ impl EditExt for Editor {
         let idx = self.get_cursor_char_idx();
         if idx < self.buffer.len_chars() {
             self.buffer.remove(idx..(idx + 1));
-            self.mark_modified();
+            // self.mark_modified();
+            self.mark_modified_from(self.cursor_y);
         }
     }
 
@@ -149,7 +152,8 @@ impl EditExt for Editor {
                 self.cursor_y = self.buffer.char_to_line(start_char);
                 self.cursor_x = start_char - self.buffer.line_to_char(self.cursor_y);
                 self.desired_cursor_x = self.cursor_x;
-                self.mark_modified();
+                // self.mark_modified();
+                self.mark_modified_from(self.cursor_y);
                 return true; // text successfully deleted
             }
         }
@@ -165,7 +169,7 @@ impl EditExt for Editor {
         self.buffer.insert(idx, "    ");
         self.cursor_x += 4;
         self.desired_cursor_x = self.cursor_x;
-        self.mark_modified();
+        self.mark_modified_from(self.cursor_y);
     }
 
 
@@ -230,7 +234,7 @@ impl EditExt for Editor {
         self.cursor_x = safe_pos - self.buffer.line_to_char(self.cursor_y);
         self.desired_cursor_x = self.cursor_x;
 
-        self.mark_modified();
+        self.mark_modified_from(start_line);
         self.set_status(String::from("Justified"));
     }
 
@@ -240,6 +244,11 @@ impl EditExt for Editor {
         self.clear_cache();
     }
 
+
+    fn mark_modified_from(&mut self, line: usize) {
+        self.is_modified = true;
+        self.highlight_cache.invalidate_from(line);
+    }
 
     fn paste_line(&mut self) {
         // try to sync from the OS clipboard first
@@ -262,6 +271,7 @@ impl EditExt for Editor {
 
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let current_char = self.get_cursor_char_idx();
+        let start_line = self.buffer.char_to_line(current_char);
         self.buffer.insert(current_char, &normalized);
 
         let new_idx = current_char + normalized.chars().count();
@@ -269,7 +279,7 @@ impl EditExt for Editor {
         self.cursor_x = new_idx - self.buffer.line_to_char(self.cursor_y);
         self.desired_cursor_x = self.cursor_x;
         self.set_status(String::from("Pasted text"));
-        self.mark_modified();
+        self.mark_modified_from(start_line);
     }
 
 

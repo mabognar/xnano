@@ -10,8 +10,6 @@ use std::env;
 use std::fs;
 use std::io::{self, stdout, Write};
 use std::path::Path;
-use syntect::easy::HighlightLines;
-use syntect::highlighting::Style;
 
 pub trait RenderExt {
     fn draw_menu_line(
@@ -68,6 +66,7 @@ impl<'a> ColorWriter<'a> {
         self.set_bg(bg)
     }
 }
+
 
 fn should_wrap_before_word(
     line_chars: &[char],
@@ -201,8 +200,21 @@ impl Editor {
             (Color::Rgb { r: 80, g: 80, b: 80 }, Color::White)
         };
 
+        // let cw = ColorWriter::new(out);
+        // let terminal_y = 0;
+        // let file_y = self.row_offset;
+
+        let end_y = (self.row_offset + visible_rows).min(self.buffer.len_lines());
+        self.highlight_cache.ensure_range(
+            &self.buffer,
+            &self.syntax_set,
+            syntax,
+            theme,
+            self.row_offset,
+            end_y,
+        );
+
         let mut cw = ColorWriter::new(out);
-        let mut fallback_highlighter = None;
         let mut terminal_y = 0;
         let mut file_y = self.row_offset;
 
@@ -218,17 +230,6 @@ impl Editor {
                 terminal_y += 1;
                 file_y += 1;
                 continue;
-            }
-
-            if !self.highlight_cache.contains_key(&file_y) {
-                let hl = fallback_highlighter
-                    .get_or_insert_with(|| HighlightLines::new(syntax, theme));
-                let line_str = self.buffer.line(file_y).to_string();
-                let owned_ranges: Vec<(Style, String)> = hl
-                    .highlight_line(&line_str, &self.syntax_set)
-                    .map(|r| r.into_iter().map(|(s, t)| (s, t.to_string())).collect())
-                    .unwrap_or_default();
-                self.highlight_cache.insert(file_y, owned_ranges);
             }
 
             if gutter_width > 0 {
@@ -251,7 +252,14 @@ impl Editor {
                 }
             }
 
-            let ranges = &self.highlight_cache[&file_y];
+            // let ranges = &self.highlight_cache[&file_y];
+            let ranges = self
+                .highlight_cache
+                .lines
+                .get(&file_y)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+
             let line_chars: Vec<char> = if self.soft_wrap {
                 self.buffer
                     .line(file_y)

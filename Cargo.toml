@@ -1,6 +1,6 @@
 [package]
 name = "xnano"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2024"
 license = "MIT"
 keywords = ["text", "editor", "terminal", "syntax"]
@@ -21,11 +21,14 @@ webbrowser = "1.2.8"
 regex = "1.13.2"
 arboard = "3.7.0"
 
+[profile.release]
+strip = true
+
 [package.metadata.deb]
 maintainer = "Matt Bognar <mattbognar@gmail.com>"
 copyright = "2024, Matthew Bognar"
 license-file = ["LICENSE", "4"]
-depends = "$auto"
+depends = ""
 extended-description = """
 Terminal text editor - fast, easy-to-use, modern features.
 """

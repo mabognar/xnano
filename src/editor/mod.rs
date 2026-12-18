@@ -34,8 +34,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
-use syntect::highlighting::{Style, ThemeSet};
-use syntect::parsing::SyntaxSet;
+// use syntect::highlighting::{Style, ThemeSet};
+// use syntect::parsing::SyntaxSet;
+use syntect::easy::HighlightLines;
+use syntect::highlighting::{HighlightState, Style, Theme, ThemeSet};
+use syntect::parsing::{ParseState, SyntaxReference, SyntaxSet};
+
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallMethod {
@@ -106,6 +110,102 @@ impl MenuState {
     }
 }
 
+const CHECKPOINT_INTERVAL: usize = 64;
+
+#[derive(Default)]
+pub struct HighlightCache {
+    pub lines: HashMap<usize, Vec<(Style, String)>>,
+    states: Vec<(HighlightState, ParseState)>,
+    tail: Option<(usize, HighlightState, ParseState)>,
+}
+
+impl HighlightCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.lines.clear();
+        self.states.clear();
+        self.tail = None;
+    }
+
+    pub fn invalidate_from(&mut self, line: usize) {
+        self.lines.retain(|&y, _| y < line);
+        self.states.truncate(line / CHECKPOINT_INTERVAL + 1);
+        if self.tail.as_ref().is_some_and(|(y, _, _)| *y > line) {
+            self.tail = None;
+        }
+    }
+
+    pub fn ensure_range(
+        &mut self,
+        buffer: &Rope,
+        syntax_set: &SyntaxSet,
+        syntax: &SyntaxReference,
+        theme: &Theme,
+        start_y: usize,
+        end_y: usize,
+    ) {
+        if start_y >= end_y {
+            return;
+        }
+
+        let Some(first_missing) = (start_y..end_y).find(|y| !self.lines.contains_key(y)) else {
+            return;
+        };
+
+        if self.states.is_empty() {
+            let initial = HighlightLines::new(syntax, theme).state();
+            self.states.push(initial);
+        }
+
+        // Resume from the closest valid state at or before `first_missing`
+        let ckpt_idx = (first_missing / CHECKPOINT_INTERVAL).min(self.states.len() - 1);
+        let ckpt_y = ckpt_idx * CHECKPOINT_INTERVAL;
+
+        let (resume_y, mut hl) = match &self.tail {
+            Some((tail_y, hs, ps)) if *tail_y <= first_missing && *tail_y > ckpt_y => (
+                *tail_y,
+                HighlightLines::from_state(theme, hs.clone(), ps.clone()),
+            ),
+            _ => {
+                let (hs, ps) = &self.states[ckpt_idx];
+                (
+                    ckpt_y,
+                    HighlightLines::from_state(theme, hs.clone(), ps.clone()),
+                )
+            }
+        };
+
+        for y in resume_y..end_y {
+            let line_str = buffer.line(y).to_string();
+            if y >= start_y && !self.lines.contains_key(&y) {
+                let owned: Vec<(Style, String)> = hl
+                    .highlight_line(&line_str, syntax_set)
+                    .map(|r| r.into_iter().map(|(s, t)| (s, t.to_string())).collect())
+                    .unwrap_or_default();
+                self.lines.insert(y, owned);
+            } else {
+                // Advance parser & highlight state without allocating owned strings offscreen
+                let _ = hl.highlight_line(&line_str, syntax_set);
+            }
+
+            let next_y = y + 1;
+            if next_y % CHECKPOINT_INTERVAL == 0
+                && next_y / CHECKPOINT_INTERVAL == self.states.len()
+            {
+                let (hs, ps) = hl.state();
+                self.states.push((hs.clone(), ps.clone()));
+                hl = HighlightLines::from_state(theme, hs, ps);
+            }
+        }
+
+        let (hs, ps) = hl.state();
+        self.tail = Some((end_y, hs, ps));
+    }
+}
+
 pub struct BufferState {
     pub buffer: Rope,
     pub cursor_x: usize,
@@ -118,7 +218,7 @@ pub struct BufferState {
     pub col_offset: usize,
     pub filename: Option<String>,
     pub is_modified: bool,
-    pub highlight_cache: HashMap<usize, Vec<(Style, String)>>,
+    pub highlight_cache: HighlightCache,
     pub line_marks: BTreeSet<usize>,
 }
 
@@ -145,7 +245,7 @@ pub struct Editor {
     pub menu_state: MenuState,
     pub status_time: Option<Instant>,
     pub highlight_match: Option<(usize, usize, usize)>,
-    pub highlight_cache: HashMap<usize, Vec<(Style, String)>>,
+    pub highlight_cache: HighlightCache,
     pub current_theme: String,
     pub show_line_numbers: bool,
     pub soft_wrap: bool,
@@ -212,7 +312,8 @@ impl BufferState {
             col_offset: 0,
             filename,
             is_modified: false,
-            highlight_cache: HashMap::new(),
+            // highlight_cache: HashMap::new(),
+            highlight_cache: HighlightCache::new(),
             line_marks: BTreeSet::new(),
         }
     }
@@ -314,7 +415,8 @@ impl Editor {
             last_search: None,
             menu_state: MenuState::Menu1,
             highlight_match: None,
-            highlight_cache: HashMap::new(),
+            // highlight_cache: HashMap::new(),
+            highlight_cache: HighlightCache::new(),
             current_theme: starting_theme,
             show_line_numbers,
             soft_wrap,
@@ -591,7 +693,7 @@ impl Editor {
             }
         }
 
-        self.mark_modified();
+        self.mark_modified_from(self.cursor_y);
     }
 
     fn handle_enter(&mut self) {
@@ -616,7 +718,7 @@ impl Editor {
         self.cursor_y += 1;
         self.cursor_x = indent.chars().count();
         self.desired_cursor_x = self.cursor_x;
-        self.mark_modified();
+        self.mark_modified_from(self.cursor_y.saturating_sub(1));
     }
 
     fn handle_backspace(&mut self) {
@@ -650,7 +752,7 @@ impl Editor {
         self.cursor_y = self.buffer.char_to_line(idx - 1);
         self.cursor_x = (idx - 1) - self.buffer.line_to_char(self.cursor_y);
         self.desired_cursor_x = self.cursor_x;
-        self.mark_modified();
+        self.mark_modified_from(self.cursor_y);
     }
 
     fn handle_mouse_event(&mut self, mouse: MouseEvent) -> io::Result<()> {
